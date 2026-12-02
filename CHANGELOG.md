@@ -1,5 +1,12 @@
 # Changelog | 更新日志
 
+## [3.3.3](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.2...thrift-support-v3.3.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** clear remaining dependency advisories ([#91](https://github.com/tzzs/vsce-thrift-support/issues/91)) ([8f0f9d6](https://github.com/tzzs/vsce-thrift-support/commit/8f0f9d62499fa5fb18e23cc98f7b88a26c40e651))
+
 ## [3.3.2](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.1...thrift-support-v3.3.2) (2026-12-02)
 
 
