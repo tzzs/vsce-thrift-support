@@ -10,24 +10,34 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - form-data@4.0.6
-  - undici@7.29.0
-  - brace-expansion@1.1.18
-  - brace-expansion@2.1.4
-  - brace-expansion@5.0.9
-  - js-yaml@4.3.1
   - linkify-it@5.0.2
-  - fast-uri@3.1.5
+  - glob@14.0.7
+  - minimatch@11.0.10
+  - qs@6.16.2
+  - serialize-javascript@7.1.4
+  - undici@7.30.1
+  - brace-expansion@1.1.21
+  - brace-expansion@2.1.7
+  - brace-expansion@5.0.12
+  - js-yaml@4.3.2
+  - fast-uri@3.1.9
+  - cross-spawn@7.1.0
+  - markdown-it@14.3.3
+  - '@azure/identity@4.14.1'
+  - '@azure/msal-node@7.1.0'
 
 # CVE remediations on transitive deps. pnpm 11 no longer reads
 # package.json#pnpm.overrides (silently — see pnpm/pnpm#11536), so these
 # MUST live here to keep the supply-chain fixes effective.
 overrides:
-  glob: '>=10.5.0'
-  serialize-javascript: '>=7.0.5'
+  glob: '14.0.7'
+  serialize-javascript: '7.1.4'
   diff: '>=8.0.3'
-  qs: '>=6.15.2'
+  qs: '6.16.2'
   uuid: '>=11.1.1'
   tmp: '>=0.2.6'
+  'minimatch@9': '11.0.10'
+  'minimatch@10': '11.0.10'
   # High/critical advisories cleared for the Dependency audit gate.
   # Exact versions keep each fix inside the major line its dependents expect
   # (a `>=x` range would resolve to the next major on a fresh lockfile).
