@@ -46,7 +46,8 @@ Format Options:
 Lint Options:
   --severity <level>      error | warning | all (default: all)
   --json                  JSON output
-  --include-path <dir>    Include search path (can be repeated)
+  --include-path <dir>    Extra include search path (can be repeated).
+                          Includes resolve relative to the file, then the project root.
   --quiet, -q             Only output when issues found
 
 Parse Options:

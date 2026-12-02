@@ -43,7 +43,7 @@ Both interfaces reuse `@tanzz/thrift-core` for Thrift parsing and language behav
 ### Code Navigation
 
 - Go to Definition: jump to type definitions quickly
-- Include resolution: follow `include` statements across files
+- Include resolution: follow `include` statements across files, resolved relative to the current file first and then the project root (so `include "internal-products/modules/prj/v1/model/TModels.thrift"` written from the repository root also works)
 - Workspace search: find definitions across the workspace
 
 ### Editor Semantic Features
