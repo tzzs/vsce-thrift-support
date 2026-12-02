@@ -1,5 +1,12 @@
 # Changelog | 更新日志
 
+## [3.3.2](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.1...thrift-support-v3.3.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **include:** resolve include paths against the project root ([#89](https://github.com/tzzs/vsce-thrift-support/issues/89)) ([163e5d0](https://github.com/tzzs/vsce-thrift-support/commit/163e5d03159b79a77940100200f9feafb121bc10))
+
 ## [3.3.1](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.0...thrift-support-v3.3.1) (2026-08-20)
 
 
