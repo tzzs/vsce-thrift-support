@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import {ErrorHandler, safeResolveIncludePath} from '@tanzz/thrift-core';
 import {createLocation} from '../utils/vscode-utils';
+import {getIncludeBaseDirsForDir, getWorkspaceRootForDir, resolveIncludePathSyncLoose} from '../utils/include-path-resolver';
 
 const decoder = new TextDecoder('utf-8');
 
@@ -148,20 +149,27 @@ export async function findIncludeForNamespace(
 
 export async function resolveModulePath(includePath: string, documentDir: string): Promise<string | undefined> {
     const candidates: string[] = [];
-    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? documentDir;
+    // 按文件目录优先、项目根目录回退的顺序构造候选（issue #88）。
+    const bases = getIncludeBaseDirsForDir(documentDir);
+    const boundaryDir = getWorkspaceRootForDir(documentDir) ?? documentDir;
+
     if (path.isAbsolute(includePath)) {
-        const safe = safeResolveIncludePath(includePath, workspaceRoot, workspaceRoot);
+        const safe = safeResolveIncludePath(includePath, boundaryDir, boundaryDir);
         if (safe !== undefined) { candidates.push(safe); }
     } else {
-        const safe = safeResolveIncludePath(includePath, documentDir, workspaceRoot);
-        if (safe !== undefined) { candidates.push(safe); }
+        for (const base of bases) {
+            const safe = safeResolveIncludePath(includePath, base, boundaryDir);
+            if (safe !== undefined) { candidates.push(safe); }
+        }
     }
 
-    const baseName = path.basename(includePath);
-    const safe = safeResolveIncludePath(includePath, workspaceRoot, workspaceRoot);
-    if (safe !== undefined) { candidates.push(safe); }
-    const testSafe = safeResolveIncludePath(baseName, path.join(workspaceRoot, 'test-files'), workspaceRoot);
-    if (testSafe !== undefined) { candidates.push(testSafe); }
+    // 保留既有的 test-files 回退，避免改变测试夹具的既有行为
+    const testSafe = safeResolveIncludePath(
+        path.basename(includePath),
+        path.join(boundaryDir, 'test-files'),
+        boundaryDir
+    );
+    if (testSafe !== undefined && !candidates.includes(testSafe)) { candidates.push(testSafe); }
 
     for (const candidate of candidates) {
         try {
@@ -194,7 +202,6 @@ export function getIncludedFiles(
     const text = document.getText();
     const lines = text.split('\n');
     const includedFiles: vscode.Uri[] = [];
-    const documentDir = path.dirname(document.uri.fsPath);
 
     for (const line of lines) {
         const trimmedLine = line.trim();
@@ -203,11 +210,16 @@ export function getIncludedFiles(
             continue;
         }
         const includePath = includeMatch[1];
-        let fullPath: string;
-        if (path.isAbsolute(includePath)) {
-            fullPath = includePath;
-        } else {
-            fullPath = path.resolve(documentDir, includePath);
+        // 先按文件目录、再按项目根目录解析，兼容以项目根为基准书写的 include（issue #88）
+        const fullPath = resolveIncludePathSyncLoose(includePath, document.uri);
+        if (fullPath === undefined) {
+            errorHandler.handleWarning(`Include path escapes the workspace: ${includePath}`, {
+                component: 'ThriftDefinitionProvider',
+                operation: 'getIncludedFiles',
+                filePath: document.uri.fsPath,
+                additionalInfo: {includePath}
+            });
+            continue;
         }
         try {
             const uri = vscode.Uri.file(fullPath);

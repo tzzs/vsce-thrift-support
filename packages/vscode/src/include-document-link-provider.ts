@@ -1,6 +1,6 @@
-import * as path from 'path';
 import * as vscode from 'vscode';
-import {collectIncludes, safeResolveIncludePath, ThriftParser} from '@tanzz/thrift-core';
+import {collectIncludes, ThriftParser} from '@tanzz/thrift-core';
+import {resolveIncludePathSyncLoose} from './utils/include-path-resolver';
 import {CoreDependencies} from './utils/dependencies';
 import {ErrorHandler} from '@tanzz/thrift-core';
 
@@ -29,9 +29,9 @@ export class ThriftIncludeDocumentLinkProvider implements vscode.DocumentLinkPro
                 if (range === undefined) {
                     continue;
                 }
-                const documentDir = path.dirname(document.uri.fsPath);
-                const workspaceRoot = getWorkspaceRootForDocument(document.uri) ?? documentDir;
-                const targetPath = safeResolveIncludePath(includeNode.path, documentDir, workspaceRoot);
+                // 使用 loose 解析：文件尚未创建时也要给出链接，保持原有的乐观链接行为；
+                // 文件存在时优先选择真实命中的候选（文件目录优先，项目根回退，issue #88）。
+                const targetPath = resolveIncludePathSyncLoose(includeNode.path, document.uri);
                 if (targetPath === undefined) {
                     continue;
                 }
@@ -55,16 +55,6 @@ export function registerIncludeDocumentLinkProvider(context: vscode.ExtensionCon
     context.subscriptions.push(
         vscode.languages.registerDocumentLinkProvider('thrift', new ThriftIncludeDocumentLinkProvider(deps))
     );
-}
-
-function getWorkspaceRootForDocument(uri: vscode.Uri): string | undefined {
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-        const relative = path.relative(folder.uri.fsPath, uri.fsPath);
-        if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
-            return folder.uri.fsPath;
-        }
-    }
-    return undefined;
 }
 
 function findIncludePathRange(line: string, lineNumber: number, includePath: string): vscode.Range | undefined {

@@ -3,7 +3,8 @@ import * as vscode from 'vscode';
 import {isThriftInclude, nodes} from '@tanzz/thrift-core';
 import {ThriftParser} from '@tanzz/thrift-core';
 import {config} from '@tanzz/thrift-core';
-import {ErrorHandler, safeResolveIncludePath} from '@tanzz/thrift-core';
+import {ErrorHandler} from '@tanzz/thrift-core';
+import {resolveIncludePathSyncLoose} from '../utils/include-path-resolver';
 import {WorkspaceIndex} from '../indexing/workspace-index';
 
 const includeTypesCache = new Map<string, Map<string, string>>();
@@ -78,8 +79,6 @@ export function getIncludedFiles(document: vscode.TextDocument, workspaceIndex?:
     }
 
     const includedFiles: vscode.Uri[] = [];
-    const documentDir = path.dirname(document.uri.fsPath);
-    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? documentDir;
     const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
     const handler = ErrorHandler.getInstance();
 
@@ -88,7 +87,8 @@ export function getIncludedFiles(document: vscode.TextDocument, workspaceIndex?:
             continue;
         }
         const includePath = node.path;
-        const fullPath = safeResolveIncludePath(includePath, documentDir, workspaceRoot);
+        // 先按文件目录、再按项目根目录解析，兼容以项目根为基准书写的 include（issue #88）
+        const fullPath = resolveIncludePathSyncLoose(includePath, document.uri);
         if (fullPath === undefined) { continue; }
 
         const uri = handler.safe(() => vscode.Uri.file(fullPath), null);

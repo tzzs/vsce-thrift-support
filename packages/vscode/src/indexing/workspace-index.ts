@@ -1,6 +1,7 @@
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
-import {collectTopLevelTypes, config, isThriftInclude, nodes, safeResolveIncludePath, ThriftParser} from '@tanzz/thrift-core';
+import {collectTopLevelTypes, config, isThriftInclude, nodes, resolveIncludeFromBases, safeResolveIncludePath, ThriftParser} from '@tanzz/thrift-core';
 import {createLocation, toVscodeRange} from '../utils/vscode-utils';
 import {IndexedThriftSymbol, SymbolIndex} from './symbol-index';
 
@@ -10,6 +11,8 @@ export interface WorkspaceIndexDeps {
     createWatcher?: (invalidate: (uri?: vscode.Uri) => void) => vscode.Disposable;
     workspaceFolders?: vscode.Uri[];
     isTrusted?: () => boolean;
+    /** 判定候选 include 路径是否存在的同步检查（测试可注入，默认查真实文件系统） */
+    fileExists?: (candidate: string) => boolean;
 }
 
 interface IndexedInclude {
@@ -200,21 +203,41 @@ export class WorkspaceIndex implements vscode.Disposable {
     private resolveIncludeUri(sourceUri: vscode.Uri, includePath: string): vscode.Uri | undefined {
         const sourceDir = path.dirname(sourceUri.fsPath);
         const boundaryDir = this.getBoundaryDir(sourceUri) ?? sourceDir;
-        const resolved = safeResolveIncludePath(includePath, sourceDir, boundaryDir);
+        // 先按文件目录、再按项目根目录解析，兼容以项目根为基准书写的 include（issue #88）。
+        // 索引只需一个权威路径，因此优先取真实存在的候选，全都不存在时回退到首个安全候选。
+        const bases = boundaryDir === sourceDir ? [sourceDir] : [sourceDir, boundaryDir];
+        const resolved = resolveIncludeFromBases(includePath, bases, boundaryDir, candidate => this.fileExists(candidate))
+            ?? safeResolveIncludePath(includePath, sourceDir, boundaryDir);
         if (resolved === undefined) {
             return undefined;
         }
         return vscode.Uri.file(resolved);
     }
 
+    private fileExists(candidate: string): boolean {
+        if (this.deps.fileExists) {
+            return this.deps.fileExists(candidate);
+        }
+        return fs.existsSync(candidate);
+    }
+
     private getBoundaryDir(sourceUri: vscode.Uri): string | undefined {
+        return this.getWorkspaceFolderUri(sourceUri)?.fsPath;
+    }
+
+    /**
+     * 返回包含该文件的工作区根目录；多根工作区下取真正匹配的那个根。
+     * @param sourceUri 目标文件
+     * @returns 匹配的工作区根 URI
+     */
+    private getWorkspaceFolderUri(sourceUri: vscode.Uri): vscode.Uri | undefined {
         const folders = this.deps.workspaceFolders ??
             vscode.workspace.workspaceFolders?.map(folder => folder.uri) ??
             [];
         for (const folder of folders) {
             const relative = path.relative(folder.fsPath, sourceUri.fsPath);
             if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
-                return folder.fsPath;
+                return folder;
             }
         }
         return undefined;

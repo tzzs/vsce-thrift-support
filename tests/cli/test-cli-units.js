@@ -727,6 +727,80 @@ describe('CLI unit tests', () => {
             }
         });
 
+        it('resolves includes written relative to the project root (issue #88)', () => {
+            // 项目根由 .thriftrc.json 标记；消费文件位于子目录，include 以项目根为基准书写。
+            const root = tmpDir('cli-ulint-projroot-');
+            try {
+                fs.writeFileSync(path.join(root, '.thriftrc.json'), '{}\n', 'utf-8');
+                const modelDir = path.join(root, 'internal-products', 'modules', 'prj', 'v1', 'model');
+                fs.mkdirSync(modelDir, {recursive: true});
+                fs.writeFileSync(
+                    path.join(modelDir, 'TModels.thrift'),
+                    'struct TBase {\n  1: required string id\n}\n',
+                    'utf-8'
+                );
+
+                const consumerDir = path.join(root, 'services', 'billing');
+                fs.mkdirSync(consumerDir, {recursive: true});
+                const consumerFile = path.join(consumerDir, 'consumer.thrift');
+                fs.writeFileSync(consumerFile, [
+                    'include "internal-products/modules/prj/v1/model/TModels.thrift"',
+                    '',
+                    'struct Consumer {',
+                    '  1: TModels.TBase base',
+                    '}',
+                    ''
+                ].join('\n'), 'utf-8');
+
+                const o = captureOutput(() => lintMod.runLint([consumerFile], makeArgs({command: 'lint'}), {}));
+
+                assert.strictEqual(
+                    o.returned,
+                    0,
+                    'project-root include should resolve, leaving no unknown-type issues: ' + o.stdout
+                );
+            } finally {
+                fs.rmSync(root, {recursive: true});
+            }
+        });
+
+        it('falls back to the VCS root when no .thriftrc.json exists (issue #88)', () => {
+            // 没有配置文件时，include 仍按仓库根解析。
+            const root = tmpDir('cli-ulint-vcsroot-');
+            try {
+                fs.mkdirSync(path.join(root, '.git'), {recursive: true});
+                const modelDir = path.join(root, 'idls', 'shared');
+                fs.mkdirSync(modelDir, {recursive: true});
+                fs.writeFileSync(
+                    path.join(modelDir, 'common.thrift'),
+                    'struct Common {\n  1: i32 id\n}\n',
+                    'utf-8'
+                );
+
+                const consumerDir = path.join(root, 'svc');
+                fs.mkdirSync(consumerDir, {recursive: true});
+                const consumerFile = path.join(consumerDir, 'svc.thrift');
+                fs.writeFileSync(consumerFile, [
+                    'include "idls/shared/common.thrift"',
+                    '',
+                    'struct Svc {',
+                    '  1: common.Common c',
+                    '}',
+                    ''
+                ].join('\n'), 'utf-8');
+
+                const o = captureOutput(() => lintMod.runLint([consumerFile], makeArgs({command: 'lint'}), {}));
+
+                assert.strictEqual(
+                    o.returned,
+                    0,
+                    'VCS-root include should resolve without a config file: ' + o.stdout
+                );
+            } finally {
+                fs.rmSync(root, {recursive: true});
+            }
+        });
+
         it('returns 1 and prints issues for file with errors', () => {
             // Duplicate field IDs trigger field.duplicateId (Error)
             const {file, dir} = tmpThrift('cli-ulint-err-',
