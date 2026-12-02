@@ -28,3 +28,18 @@ overrides:
   qs: '>=6.15.2'
   uuid: '>=11.1.1'
   tmp: '>=0.2.6'
+  # High/critical advisories cleared for the Dependency audit gate.
+  # Exact versions keep each fix inside the major line its dependents expect
+  # (a `>=x` range would resolve to the next major on a fresh lockfile).
+  # @azure/identity 4.14.1 is the first release that depends on
+  # @azure/msal-node ^7.1.0, which is the patched version for GHSA-xcx6-jx8p-x3h5.
+  '@azure/identity': '4.14.1'
+  '@azure/msal-node': '7.1.0'
+  'brace-expansion@1': '1.1.21'
+  'brace-expansion@2': '2.1.7'
+  'brace-expansion@5': '5.0.12'
+  cross-spawn: '7.1.0'
+  fast-uri: '3.1.9'
+  js-yaml: '4.3.2'
+  markdown-it: '14.3.3'
+  undici: '7.30.1'
