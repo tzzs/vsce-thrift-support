@@ -18,7 +18,12 @@ export interface WorkspaceIndexDeps {
 interface IndexedInclude {
     path: string;
     uri: vscode.Uri;
+    /** include 语句整行的范围（用于命名空间跳转）。 */
     range: vscode.Range;
+    /** 引号内路径的范围（用于 F12 命中判断）。 */
+    pathRange: vscode.Range;
+    /** 目标文件在索引时是否存在。 */
+    exists: boolean;
 }
 
 interface IndexedFile {
@@ -107,7 +112,32 @@ export class WorkspaceIndex implements vscode.Disposable {
         const ast = version === undefined
             ? ThriftParser.parseContentWithCache(uri.toString(), text)
             : ThriftParser.parseWithCacheByVersion(uri.toString(), text, version);
-        return this.collectIncludes(uri, ast).map(include => include.uri);
+        return this.collectIncludes(uri, ast, text).map(include => include.uri);
+    }
+
+    /**
+     * 判断光标是否落在已索引的 include 路径上，并直接返回目标位置。
+     * 索引在构建时已经解析并校验过路径，因此热路径无需再 stat。
+     * @param uri 当前文件
+     * @param position 光标位置
+     * @returns include 目标位置；未命中返回 undefined
+     */
+    public findIncludeAt(uri: vscode.Uri, position: vscode.Position): vscode.Location | undefined {
+        const file = this.files.get(uri.toString());
+        if (file === undefined) {
+            return undefined;
+        }
+        for (const include of file.includes) {
+            if (!include.exists) {
+                continue;
+            }
+            if (position.line === include.pathRange.start.line &&
+                position.character >= include.pathRange.start.character &&
+                position.character <= include.pathRange.end.character) {
+                return createLocation(include.uri, new vscode.Range(0, 0, 0, 0));
+            }
+        }
+        return undefined;
     }
 
     public findIncludeForNamespace(uri: vscode.Uri, namespace: string): vscode.Location | undefined {
@@ -197,7 +227,7 @@ export class WorkspaceIndex implements vscode.Disposable {
         const indexedFile: IndexedFile = {
             uri,
             text,
-            includes: this.collectIncludes(uri, ast),
+            includes: this.collectIncludes(uri, ast, text),
             namespaces,
             symbols
         };
@@ -205,8 +235,9 @@ export class WorkspaceIndex implements vscode.Disposable {
         return indexedFile;
     }
 
-    private collectIncludes(uri: vscode.Uri, ast: nodes.ThriftDocument): IndexedInclude[] {
+    private collectIncludes(uri: vscode.Uri, ast: nodes.ThriftDocument, text: string): IndexedInclude[] {
         const includes: IndexedInclude[] = [];
+        const lines = text.split(/\r?\n/);
         for (const node of ast.body) {
             if (!isThriftInclude(node)) {
                 continue;
@@ -218,10 +249,22 @@ export class WorkspaceIndex implements vscode.Disposable {
             includes.push({
                 path: node.path,
                 uri: includeUri,
-                range: toVscodeRange(node.range)
+                range: toVscodeRange(node.range),
+                pathRange: this.pathRangeFor(lines, node.range.start.line, node.path),
+                exists: this.fileExists(includeUri.fsPath)
             });
         }
         return includes;
+    }
+
+    private pathRangeFor(lines: string[], line: number, includePath: string): vscode.Range {
+        const lineText = lines[line] ?? '';
+        const pathIndex = lineText.indexOf(includePath);
+        if (pathIndex === -1) {
+            return new vscode.Range(line, 0, line, lineText.length);
+        }
+        const quoteIndex = Math.max(0, pathIndex - 1);
+        return new vscode.Range(line, quoteIndex, line, pathIndex + includePath.length + 1);
     }
 
     private collectNamespaces(ast: nodes.ThriftDocument): Set<string> {

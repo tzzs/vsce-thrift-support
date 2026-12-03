@@ -73,6 +73,12 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
         token: vscode.CancellationToken
     ): Promise<vscode.Definition | undefined> {
         void token;
+        // F12 on an include path: the index already resolved and verified it,
+        // so avoid resolveModulePath's filesystem probes on the hot path.
+        const indexedInclude = this.workspaceIndex?.findIncludeAt(document.uri, position);
+        if (indexedInclude) {
+            return indexedInclude;
+        }
         // Check if cursor is on an include statement first
         const includeDefinition = await checkIncludeStatement(document, position, this.errorHandler);
         if (includeDefinition) {
