@@ -8,6 +8,7 @@ import {ErrorHandler} from '@tanzz/thrift-core';
 import {resolveIncludePathSyncLoose} from './utils/include-path-resolver';
 import {config} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
+import {WorkspaceIndex} from './indexing/workspace-index';
 import {createLocation} from './utils/vscode-utils';
 
 /**
@@ -24,9 +25,13 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
     // 错误处理器
     private errorHandler: ErrorHandler;
 
+    // 工作区索引：透传给内部 definition provider，避免 hover 走全量扫描回退
+    private readonly workspaceIndex?: WorkspaceIndex;
+
     constructor(deps?: Partial<CoreDependencies>) {
         this.cacheManager = deps?.cacheManager ?? new CacheManager();
         this.errorHandler = deps?.errorHandler ?? new ErrorHandler();
+        this.workspaceIndex = deps?.workspaceIndex;
 
         // 注册缓存配置
         this.cacheManager.registerCache('hoverIncludes', {
@@ -117,7 +122,8 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
     private getDefinitionProvider(): ThriftDefinitionProvider {
         this.definitionProvider ??= new ThriftDefinitionProvider({
             cacheManager: this.cacheManager,
-            errorHandler: this.errorHandler
+            errorHandler: this.errorHandler,
+            workspaceIndex: this.workspaceIndex
         });
         return this.definitionProvider;
     }
