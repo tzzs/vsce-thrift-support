@@ -8,9 +8,22 @@ This document records the current release chain for the VS Code extension and co
 2. `release-please.yml` updates or creates the release PR.
 3. Merging the release PR creates the component tag and GitHub Release.
 4. Publishing a root extension release with a `thrift-support-v*` tag triggers `publish.yml`.
-5. `publish.yml` builds the package, creates the VSIX, uploads it to the GitHub Release, publishes the VSIX to Visual Studio Marketplace and Open VSX, and publishes the CLI package to npm with OIDC trusted publishing and provenance.
+5. `publish.yml` builds the package, creates the VSIX, uploads it to the GitHub Release, publishes the VSIX to Visual Studio Marketplace with OIDC trusted publishing and to Open VSX, and publishes the CLI package to npm with OIDC trusted publishing and provenance.
 
 `publish.yml` is intentionally triggered by `release.published`; it does not currently expose a manual `workflow_dispatch` publish path.
+
+## Marketplace Trusted Publishing
+
+`vsce_publish` runs `npx @vscode/vsce publish --oidc`, so it requests a short-lived Marketplace credential through GitHub Actions OIDC and needs the job-level `id-token: write` permission. It no longer reads `VSCE_PAT` or `VSCE_TOKEN`.
+
+The Marketplace side requires a one-time policy created manually by the publisher account:
+
+1. Sign in to https://marketplace.visualstudio.com/manage as the publisher.
+2. Open publisher `tanzz` and select **Trusted Publishing** → **Create**.
+3. Set Repository owner `tzzs`, Repository `vsce-thrift-support`, Workflow `publish.yml`, and Environment `vsce` (matching the job's `environment: vsce`; leave the environment blank to allow any).
+4. Select **Create**.
+
+Until that policy exists, `vsce_publish` fails. For private repositories the workflow must run within 48 hours of creating the policy; the first successful token exchange permanently activates it. Public repositories have no activation window.
 
 ## CI Gates
 
