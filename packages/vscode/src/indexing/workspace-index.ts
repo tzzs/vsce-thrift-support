@@ -295,7 +295,7 @@ export class WorkspaceIndex implements vscode.Disposable {
         if (this.deps.fileExists) {
             return this.deps.fileExists(candidate);
         }
-        if (this.knownPaths?.has(path.normalize(candidate))) {
+        if (this.knownPaths !== undefined && this.knownPaths.has(path.normalize(candidate))) {
             return true;
         }
         return fs.existsSync(candidate);

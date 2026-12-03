@@ -75,7 +75,10 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
         void token;
         // F12 on an include path: the index already resolved and verified it,
         // so avoid resolveModulePath's filesystem probes on the hot path.
-        const indexedInclude = this.workspaceIndex?.findIncludeAt(document.uri, position);
+        // Feature-detect so lightweight index stubs in tests still work.
+        const indexedInclude = typeof this.workspaceIndex?.findIncludeAt === 'function'
+            ? this.workspaceIndex.findIncludeAt(document.uri, position)
+            : undefined;
         if (indexedInclude) {
             return indexedInclude;
         }
