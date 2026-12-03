@@ -30,12 +30,13 @@ export class DefinitionLookup {
             return cached[0];
         }
 
-        // Reuse the AST cache for the real jump path. The cache validates the
-        // content hash, so a version bump or an edited buffer cannot return a
-        // stale AST.
+        // Versioned parses reuse the AST cache. Unversioned files (disk reads,
+        // workspace index text) are parsed directly: the content-hash cache
+        // hashes every scanned file, which is pure overhead on a cold scan.
+        // Repeated lookups are still served by the location cache below.
         const ast = version !== undefined
             ? ThriftParser.parseWithCacheByVersion(uriKey, text, version)
-            : ThriftParser.parseContentWithCache(uriKey, text);
+            : new ThriftParser(text).parse();
 
         let foundLocation: vscode.Location | undefined;
         this.traverseAST(ast, (node) => {
