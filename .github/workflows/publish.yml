@@ -6,6 +6,12 @@ env:
 on:
   release:
     types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. thrift-support-v3.3.3)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,7 +20,7 @@ jobs:
   package:
     # Publish only for the root VS Code extension release. release-please also
     # creates component releases for packages/core and packages/cli.
-    if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
+    if: ${{ startsWith(github.event.release.tag_name || inputs.tag, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.pkg.outputs.version }}
@@ -22,7 +28,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 0
 
       - name: Setup pnpm
@@ -50,7 +56,7 @@ jobs:
         id: pkg
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           VERSION="${RELEASE_TAG#thrift-support-v}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -78,7 +84,9 @@ jobs:
 
   github_release:
     needs: package
-    if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
+    # The release already exists for workflow_dispatch; only upload the VSIX
+    # when this run was started by the release event itself.
+    if: ${{ github.event_name == 'release' && startsWith(github.event.release.tag_name || inputs.tag, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download VSIX artifact
@@ -91,13 +99,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: thrift-support-${{ needs.package.outputs.version }}.vsix
-          tag_name: ${{ github.event.release.tag_name }}
+          tag_name: ${{ github.event.release.tag_name || inputs.tag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   vsce_publish:
     needs: [ package, github_release ]
-    if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
+    # workflow_dispatch retries only the Marketplace publish. github_release is
+    # skipped on dispatch (the release already exists), so !cancelled() keeps
+    # this job eligible; the result checks still preserve release ordering.
+    if: ${{ !cancelled() && needs.package.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.github_release.result == 'success') && startsWith(github.event.release.tag_name || inputs.tag, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     environment: vsce
     permissions:
@@ -117,7 +128,9 @@ jobs:
 
   openvsx_publish:
     needs: [ package, github_release ]
-    if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
+    # Release-only: the release event already published to Open VSX, and npm
+    # cannot republish an existing version, so a dispatch must not rerun them.
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.github_release.result == 'success' && startsWith(github.event.release.tag_name || inputs.tag, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     environment: vsce
     env:
@@ -141,7 +154,7 @@ jobs:
 
   npm_publish:
     needs: [ package, github_release ]
-    if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.github_release.result == 'success' && startsWith(github.event.release.tag_name || inputs.tag, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     environment: npm
     permissions:
