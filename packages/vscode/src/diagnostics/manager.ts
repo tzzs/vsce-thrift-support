@@ -336,18 +336,25 @@ export class DiagnosticManager {
                 'Thrift诊断分析',
                 async () => {
                     try {
-                        const includedFiles = getIncludedFiles(doc, this.workspaceIndex);
+                        const text = doc.getText();
+                        const includedFiles = getIncludedFiles(doc, this.workspaceIndex, text);
                         const cachedIncludedTypes = state.useCachedIncludes === true
                             ? collectIncludedTypesFromCache(includedFiles)
                             : null;
                         const includedTypes = cachedIncludedTypes
-                            ?? await collectIncludedTypes(doc, this.errorHandler, logDiagnostics, this.workspaceIndex);
+                            ?? await collectIncludedTypes(
+                                doc,
+                                this.errorHandler,
+                                logDiagnostics,
+                                this.workspaceIndex,
+                                includedFiles,
+                                text
+                            );
 
                         if (!cachedIncludedTypes) {
                             this.dependencyManager.trackFileDependencies(doc, includedFiles);
                         }
 
-                        const text = doc.getText();
                         const lines = text.split('\n');
                         let issues: ThriftIssue[] = [];
                         let usedPartial = false;
