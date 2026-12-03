@@ -380,7 +380,9 @@
     "coverage:cli": "pnpm --filter @tanzz/thrift-core run build && node packages/cli/build.js && pnpm exec tsc -p packages/cli/tsconfig.json && c8 --exclude 'packages/core/**' --exclude-after-remap --reporter text-summary --reporter lcov mocha --no-config --timeout 30000 tests/cli/test-cli-integration.js tests/cli/test-cli-units.js",
     "perf:benchmark": "node tests/perf/run-performance-benchmark.js",
     "perf:assertions": "pnpm exec mocha --require tests/require-hook.js --timeout 120000 tests/perf/perf-assertions.js",
-    "perf:benchmark:json": "node tests/perf/run-performance-benchmark.js --json"
+    "perf:benchmark:json": "node tests/perf/run-performance-benchmark.js --json",
+    "perf:benchmark:real": "node tests/perf/real-workspace-benchmark.js",
+    "perf:benchmark:real:json": "node tests/perf/real-workspace-benchmark.js --json"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",

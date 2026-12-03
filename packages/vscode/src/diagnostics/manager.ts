@@ -336,18 +336,25 @@ export class DiagnosticManager {
                 'Thrift诊断分析',
                 async () => {
                     try {
-                        const includedFiles = getIncludedFiles(doc, this.workspaceIndex);
+                        const text = doc.getText();
+                        const includedFiles = getIncludedFiles(doc, this.workspaceIndex, text);
                         const cachedIncludedTypes = state.useCachedIncludes === true
                             ? collectIncludedTypesFromCache(includedFiles)
                             : null;
                         const includedTypes = cachedIncludedTypes
-                            ?? await collectIncludedTypes(doc, this.errorHandler, logDiagnostics, this.workspaceIndex);
+                            ?? await collectIncludedTypes(
+                                doc,
+                                this.errorHandler,
+                                logDiagnostics,
+                                this.workspaceIndex,
+                                includedFiles,
+                                text
+                            );
 
                         if (!cachedIncludedTypes) {
                             this.dependencyManager.trackFileDependencies(doc, includedFiles);
                         }
 
-                        const text = doc.getText();
                         const lines = text.split('\n');
                         let issues: ThriftIssue[] = [];
                         let usedPartial = false;
@@ -374,7 +381,7 @@ export class DiagnosticManager {
                                     const partialText = partialLines.join('\n');
                                     const partialKey = `${doc.uri.toString()}#partial:${blockRange.startLine}-${blockRange.endLine}`;
                                     try {
-                                        const partialAst = ThriftParser.parseContentWithCache(partialKey, partialText);
+                                        const partialAst = ThriftParser.parseWithCacheByVersion(partialKey, partialText, doc.version);
                                         const blockNode = findContainingNode(partialAst, blockRange);
                                         memberRange = findBestContainingMemberRangeForChanges(partialAst, changeRanges);
                                         const memberKey = memberRange ? makeLineRangeKey(memberRange) : null;
@@ -439,7 +446,7 @@ export class DiagnosticManager {
                         }
 
                         if (!usedPartial) {
-                            const ast = ThriftParser.parseContentWithCache(doc.uri.toString(), text);
+                            const ast = ThriftParser.parseWithCacheByVersion(doc.uri.toString(), text, doc.version);
                             issues = analyzeThriftAst(ast, lines, includedTypes, undefined, undefined, getDiagnosticsRuleOptions());
                             state.lastAst = ast;
                             state.lastAnalysisContext = buildAnalysisContext(ast);

@@ -73,13 +73,18 @@ function parseTypesFromContent(content: string, uri: string): Map<string, string
  * @param document 当前文档
  * @returns 解析得到的包含文件 URI 数组
  */
-export function getIncludedFiles(document: vscode.TextDocument, workspaceIndex?: WorkspaceIndex): vscode.Uri[] {
+export function getIncludedFiles(
+    document: vscode.TextDocument,
+    workspaceIndex?: WorkspaceIndex,
+    text?: string
+): vscode.Uri[] {
+    const content = text ?? document.getText();
     if (workspaceIndex !== undefined) {
-        return workspaceIndex.getIncludedUrisForText(document.uri, document.getText(), document.version);
+        return workspaceIndex.getIncludedUrisForText(document.uri, content, document.version);
     }
 
     const includedFiles: vscode.Uri[] = [];
-    const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
+    const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, content, document.version);
     const handler = ErrorHandler.getInstance();
 
     for (const node of ast.body) {
@@ -111,11 +116,13 @@ export async function collectIncludedTypes(
     document: vscode.TextDocument,
     errorHandler?: ErrorHandler,
     log?: (message: string) => void,
-    workspaceIndex?: WorkspaceIndex
+    workspaceIndex?: WorkspaceIndex,
+    includedFilesOverride?: vscode.Uri[],
+    text?: string
 ): Promise<Map<string, string>> {
     const includedTypes = new Map<string, string>();
     const handler = errorHandler ?? ErrorHandler.getInstance();
-    const includedFiles = getIncludedFiles(document, workspaceIndex);
+    const includedFiles = includedFilesOverride ?? getIncludedFiles(document, workspaceIndex, text);
     const now = Date.now();
     const decoder = new TextDecoder('utf-8');
 
