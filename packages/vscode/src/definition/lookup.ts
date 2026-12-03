@@ -16,18 +16,26 @@ export class DefinitionLookup {
         uri: vscode.Uri,
         text: string,
         typeName: string,
-        sourceRange?: vscode.Range
+        sourceRange?: vscode.Range,
+        version?: number
     ): vscode.Location | undefined {
-        const cacheKey = sourceRange === undefined ? `document_${uri.toString()}_${typeName}_${hashText(text)}` : undefined;
-        if (cacheKey !== undefined) {
-            const cached = this.cacheManager.get<vscode.Location[]>('document', cacheKey);
-            if (cached && cached.length > 0) {
-                return cached[0];
-            }
+        const uriKey = uri.toString();
+        const versionKey = version !== undefined ? `v${version}` : 'unversioned';
+        const rangeKey = sourceRange === undefined
+            ? 'any'
+            : `${sourceRange.start.line}:${sourceRange.start.character}-${sourceRange.end.line}:${sourceRange.end.character}`;
+        const cacheKey = `document_${uriKey}_${typeName}_${versionKey}_${hashText(text)}_${rangeKey}`;
+        const cached = this.cacheManager.get<vscode.Location[]>('document', cacheKey);
+        if (cached !== undefined) {
+            return cached[0];
         }
 
-        const parser = new ThriftParser(text);
-        const ast = parser.parse();
+        // Reuse the AST cache for the real jump path. The cache validates the
+        // content hash, so a version bump or an edited buffer cannot return a
+        // stale AST.
+        const ast = version !== undefined
+            ? ThriftParser.parseWithCacheByVersion(uriKey, text, version)
+            : ThriftParser.parseContentWithCache(uriKey, text);
 
         let foundLocation: vscode.Location | undefined;
         this.traverseAST(ast, (node) => {
@@ -45,9 +53,7 @@ export class DefinitionLookup {
         });
 
         const locations = foundLocation ? [foundLocation] : [];
-        if (cacheKey !== undefined) {
-            this.cacheManager.set('document', cacheKey, locations);
-        }
+        this.cacheManager.set('document', cacheKey, locations);
         return foundLocation;
     }
 
@@ -73,14 +79,16 @@ export class DefinitionLookup {
             try {
                 const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === file.toString());
                 let text = '';
+                let version: number | undefined;
                 if (openDoc) {
                     text = openDoc.getText();
+                    version = openDoc.version;
                 } else {
                     const content = await vscode.workspace.fs.readFile(file);
                     text = this.decoder.decode(content);
                 }
 
-                const def = this.findDefinitionInDocument(file, text, typeName);
+                const def = this.findDefinitionInDocument(file, text, typeName, undefined, version);
                 if (def) {
                     locations.push(def);
                 }
