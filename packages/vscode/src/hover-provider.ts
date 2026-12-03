@@ -83,8 +83,8 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
                 return undefined;
             }
 
-            // 使用文件内容读取器获取内容
-            const content = await readThriftFile(loc.uri);
+            // 使用文件内容读取器获取内容（按 URI + 版本缓存，避免每次 hover 读盘）
+            const content = await this.readHoverContent(loc.uri);
             if (content === undefined) {
                 return undefined;
             }
@@ -117,6 +117,24 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
             filePath: document.uri.fsPath,
             additionalInfo: {position: `${position.line}:${position.character}`}
         }, undefined);
+    }
+
+    private async readHoverContent(uri: vscode.Uri): Promise<string | undefined> {
+        const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+        // Open documents are keyed by version; disk files rely on the file
+        // watcher (clearCache) to invalidate.
+        const cacheKey = openDoc !== undefined
+            ? `${uri.toString()}@v${openDoc.version}`
+            : uri.toString();
+        const cached = this.cacheManager.get<string>('hoverContent', cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const content = await readThriftFile(uri);
+        if (content !== undefined) {
+            this.cacheManager.set('hoverContent', cacheKey, content);
+        }
+        return content;
     }
 
     private getDefinitionProvider(): ThriftDefinitionProvider {
@@ -152,8 +170,8 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
     }
 
     private getIncludedFiles(document: vscode.TextDocument): vscode.Uri[] {
-        // 使用缓存键
-        const cacheKey = document.uri.toString();
+        // 缓存键必须包含版本号：编辑 include 行后立即失效，而不是等文件保存。
+        const cacheKey = `${document.uri.toString()}@v${document.version}`;
         const cacheName = 'hoverIncludes';
 
         // 检查缓存
