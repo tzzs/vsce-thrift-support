@@ -774,6 +774,23 @@ async function main() {
 
     const diagnostics = await runDiagnosticsCase(cases.diagnostics, workspaceIndex);
 
+    // Every save fires the file watcher, which invalidates one file and rebuilds
+    // the symbol index. With a naive rebuild this re-parses every indexed file.
+    const invalidationTarget = cases.local?.file ?? corpus[0];
+    const invalidateIndex = new WorkspaceIndex();
+    await invalidateIndex.refresh();
+    const invalidationSamples = [];
+    for (let i = 0; i < iterations; i += 1) {
+        resetCounters();
+        const start = performance.now();
+        invalidateIndex.invalidate(invalidationTarget.uri);
+        const ms = performance.now() - start;
+        invalidationSamples.push({ms, ...snapshotCounters()});
+        // Restore the file outside the measurement window.
+        await invalidateIndex.getText(invalidationTarget.uri);
+    }
+    invalidateIndex.dispose();
+
     const result = {
         mode: 'real-workspace',
         iterations,
@@ -789,6 +806,7 @@ async function main() {
             definition: definitionCases,
             hover: hoverCases,
             documentSymbol: documentSymbolCases,
+            indexInvalidate: summarize(invalidationSamples),
             diagnostics
         },
         generatedAt: new Date().toISOString()
@@ -826,6 +844,9 @@ async function main() {
                     `parses=${summary.parses.toFixed(2)} symbols=${summary.symbols}`);
             }
         }
+        log(`  indexInvalidate            p50=${result.cases.indexInvalidate.p50Ms.toFixed(2)}ms p90=${result.cases.indexInvalidate.p90Ms.toFixed(2)}ms ` +
+            `parses=${result.cases.indexInvalidate.parses.toFixed(2)} hashes=${result.cases.indexInvalidate.hashCalls.toFixed(2)} ` +
+            `reads=${result.cases.indexInvalidate.reads.toFixed(2)}`);
         log(`  diagnostics.full           p50=${diagnostics.full.p50Ms.toFixed(2)}ms p90=${diagnostics.full.p90Ms.toFixed(2)}ms ` +
             `parses=${diagnostics.full.parses.toFixed(2)} hashes=${diagnostics.full.hashCalls.toFixed(2)} ` +
             `hashMB=${(diagnostics.full.hashBytes / 1024 / 1024).toFixed(2)}`);
