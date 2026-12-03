@@ -1,5 +1,12 @@
 # Changelog | 更新日志
 
+## [3.3.5](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.4...thrift-support-v3.3.5) (2026-12-03)
+
+
+### Performance Improvements
+
+* remove stale-index and redundant-work hot paths ([#98](https://github.com/tzzs/vsce-thrift-support/issues/98)) ([3eeec3e](https://github.com/tzzs/vsce-thrift-support/commit/3eeec3e1c4fc893771b1237bd634b233486a7da4))
+
 ## [3.3.4](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.3...thrift-support-v3.3.4) (2026-12-03)
 
 

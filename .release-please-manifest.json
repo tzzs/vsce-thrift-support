@@ -1,5 +1,5 @@
 {
-  ".": "3.3.4",
-  "packages/core": "3.3.2",
+  ".": "3.3.5",
+  "packages/core": "3.3.3",
   "packages/cli": "3.2.1"
 }
