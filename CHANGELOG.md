@@ -1,5 +1,13 @@
 # Changelog | 更新日志
 
+## [3.3.4](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.3...thrift-support-v3.3.4) (2026-12-03)
+
+
+### Performance Improvements
+
+* **definition:** keep unversioned scans on the direct parse path ([#97](https://github.com/tzzs/vsce-thrift-support/issues/97)) ([5a015a8](https://github.com/tzzs/vsce-thrift-support/commit/5a015a882947756dfd401389ff092c698e693e4e))
+* **definition:** stop re-parsing files on every go-to-definition ([#95](https://github.com/tzzs/vsce-thrift-support/issues/95)) ([8fb7b4e](https://github.com/tzzs/vsce-thrift-support/commit/8fb7b4ecf24b035ee1e654b31a4842b86b5d2524))
+
 ## [3.3.3](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.2...thrift-support-v3.3.3) (2026-12-02)
 
 
