@@ -102,12 +102,11 @@ export class WorkspaceIndex implements vscode.Disposable {
         if (!this.isWorkspaceTrusted()) {
             return [];
         }
-        const key = version === undefined
-            ? `${uri.toString()}#includes`
-            : `${uri.toString()}#includes:${version}`;
+        // Share the document AST cache: include extraction and diagnostics/definition
+        // parse the same text, so a separate "#includes" key only forces a reparse.
         const ast = version === undefined
-            ? ThriftParser.parseContentWithCache(key, text)
-            : ThriftParser.parseWithCacheByVersion(key, text, version);
+            ? ThriftParser.parseContentWithCache(uri.toString(), text)
+            : ThriftParser.parseWithCacheByVersion(uri.toString(), text, version);
         return this.collectIncludes(uri, ast).map(include => include.uri);
     }
 

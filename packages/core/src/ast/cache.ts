@@ -53,12 +53,21 @@ export function getCachedAst(uri: string, content: string, version?: number): no
     const cached = astCache.get(cacheKey) ?? astCache.get(uri); // 向后兼容
 
     if (cached && isFresh(cached.timestamp, CACHE_MAX_AGE, now)) {
-        // 验证内容哈希以确保缓存数据一致性
-        const currentHash = hashContent(content);
-        if (cached.contentHash === currentHash && cached.content === content) {
-            // Notify the cache manager about access for memory awareness
-            cacheManager.get('ast-full', cacheKey);
-            return cached.ast;
+        if (version !== undefined) {
+            // Version is the content identity; keep an equality check as a
+            // safety net for callers that reuse versions, but skip SHA-256.
+            if (cached.content === content) {
+                cacheManager.get('ast-full', cacheKey);
+                return cached.ast;
+            }
+        } else {
+            // 验证内容哈希以确保缓存数据一致性
+            const currentHash = hashContent(content);
+            if (cached.contentHash === currentHash && cached.content === content) {
+                // Notify the cache manager about access for memory awareness
+                cacheManager.get('ast-full', cacheKey);
+                return cached.ast;
+            }
         }
     }
 
@@ -176,7 +185,8 @@ export function clearAstRegionCacheForDocument(uri: string): void {
  */
 export function setCachedAst(uri: string, content: string, ast: nodes.ThriftDocument, version?: number): void {
     const entry = {
-        contentHash: hashContent(content), // 生成内容哈希
+        // Versioned entries are validated by content equality, not a digest.
+        contentHash: version !== undefined ? '' : hashContent(content),
         content,
         ast,
         timestamp: Date.now()
