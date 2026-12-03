@@ -20,11 +20,16 @@ export class DefinitionLookup {
         version?: number
     ): vscode.Location | undefined {
         const uriKey = uri.toString();
-        const versionKey = version !== undefined ? `v${version}` : 'unversioned';
         const rangeKey = sourceRange === undefined
             ? 'any'
             : `${sourceRange.start.line}:${sourceRange.start.character}-${sourceRange.end.line}:${sourceRange.end.character}`;
-        const cacheKey = `document_${uriKey}_${typeName}_${versionKey}_${hashText(text)}_${rangeKey}`;
+        // Version identifies in-editor content; for unversioned disk reads use an
+        // O(1) fingerprint instead of hashing the whole file on every jump. The
+        // file watcher clears this cache when an include changes on disk.
+        const contentKey = version !== undefined
+            ? `v${version}`
+            : `n${text.length}:${text.slice(0, 64)}:${text.slice(-64)}`;
+        const cacheKey = `document_${uriKey}_${typeName}_${contentKey}_${rangeKey}`;
         const cached = this.cacheManager.get<vscode.Location[]>('document', cacheKey);
         if (cached !== undefined) {
             return cached[0];
@@ -197,10 +202,3 @@ function isLookupTargetNode(node: nodes.ThriftNode): boolean {
         node.type === nodes.ThriftNodeType.Interaction;
 }
 
-function hashText(text: string): string {
-    let hash = 0;
-    for (let i = 0; i < text.length; i++) {
-        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    }
-    return hash.toString(36);
-}
