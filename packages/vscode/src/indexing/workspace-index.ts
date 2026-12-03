@@ -30,9 +30,14 @@ interface IndexedFile {
 }
 
 export class WorkspaceIndex implements vscode.Disposable {
+    /** 索引构建时并发的文件读取数量（解析仍在主线程串行执行）。 */
+    private static readonly INDEX_BATCH_SIZE = 16;
+
     private readonly symbols = new SymbolIndex();
     private readonly files = new Map<string, IndexedFile>();
     private readonly disposables: vscode.Disposable[] = [];
+    /** 本次刷新已知的工作区文件路径，用于免 stat 解析相对 include。 */
+    private knownPaths: Set<string> | undefined;
 
     constructor(private readonly deps: WorkspaceIndexDeps = {}) {
         if (deps.createWatcher) {
@@ -43,12 +48,20 @@ export class WorkspaceIndex implements vscode.Disposable {
     public async refresh(): Promise<void> {
         this.symbols.clear();
         this.files.clear();
+        this.knownPaths = undefined;
         if (!this.isWorkspaceTrusted()) {
             return;
         }
         const files = await this.findFiles();
-        for (const uri of files) {
-            await this.indexFile(uri);
+        this.knownPaths = new Set(files.map(uri => path.normalize(uri.fsPath)));
+        // Overlap file reads; indexFile parses synchronously on the main thread.
+        for (let i = 0; i < files.length; i += WorkspaceIndex.INDEX_BATCH_SIZE) {
+            const batch = files.slice(i, i + WorkspaceIndex.INDEX_BATCH_SIZE);
+            const texts = await Promise.all(batch.map(uri => this.readFile(uri)));
+            // Index in discovery order so duplicate-name results stay deterministic.
+            for (let j = 0; j < batch.length; j += 1) {
+                this.indexText(batch[j], texts[j]);
+            }
         }
     }
 
@@ -119,6 +132,7 @@ export class WorkspaceIndex implements vscode.Disposable {
         if (uri === undefined) {
             this.files.clear();
             this.symbols.clear();
+            this.knownPaths = undefined;
             return;
         }
         const key = uri.toString();
@@ -159,12 +173,18 @@ export class WorkspaceIndex implements vscode.Disposable {
     }
 
     private async indexFile(uri: vscode.Uri): Promise<IndexedFile> {
+        const text = await this.readFile(uri);
+        return this.indexText(uri, text);
+    }
+
+    private indexText(uri: vscode.Uri, text: string): IndexedFile {
         const key = uri.toString();
         if (this.files.has(key)) {
             this.symbols.removeByUri(key);
         }
-        const text = await this.readFile(uri);
-        const ast = ThriftParser.parseContentWithCache(uri.toString(), text);
+        // Indexing does not need the content-hash cache: hashing every file on
+        // activation is pure overhead and the AST is only used for extraction.
+        const ast = new ThriftParser(text).parse();
         const namespaces = this.collectNamespaces(ast);
         const symbols: IndexedThriftSymbol[] = [];
         for (const node of collectTopLevelTypes(ast)) {
@@ -232,6 +252,9 @@ export class WorkspaceIndex implements vscode.Disposable {
     private fileExists(candidate: string): boolean {
         if (this.deps.fileExists) {
             return this.deps.fileExists(candidate);
+        }
+        if (this.knownPaths?.has(path.normalize(candidate))) {
+            return true;
         }
         return fs.existsSync(candidate);
     }
