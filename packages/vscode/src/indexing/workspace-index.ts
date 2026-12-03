@@ -26,6 +26,7 @@ interface IndexedFile {
     text: string;
     includes: IndexedInclude[];
     namespaces: Set<string>;
+    symbols: IndexedThriftSymbol[];
 }
 
 export class WorkspaceIndex implements vscode.Disposable {
@@ -120,8 +121,13 @@ export class WorkspaceIndex implements vscode.Disposable {
             this.symbols.clear();
             return;
         }
-        this.files.delete(uri.toString());
-        this.rebuildSymbols();
+        const key = uri.toString();
+        const removed = this.files.delete(key);
+        if (removed) {
+            // Drop only this file's contributions. Re-parsing every indexed file
+            // on each save turned one edit into an O(workspace) operation.
+            this.symbols.removeByUri(key);
+        }
     }
 
     public dispose(): void {
@@ -153,21 +159,30 @@ export class WorkspaceIndex implements vscode.Disposable {
     }
 
     private async indexFile(uri: vscode.Uri): Promise<IndexedFile> {
+        const key = uri.toString();
+        if (this.files.has(key)) {
+            this.symbols.removeByUri(key);
+        }
         const text = await this.readFile(uri);
         const ast = ThriftParser.parseContentWithCache(uri.toString(), text);
-        const indexedFile: IndexedFile = {
-            uri,
-            text,
-            includes: this.collectIncludes(uri, ast),
-            namespaces: this.collectNamespaces(ast)
-        };
-        this.files.set(uri.toString(), indexedFile);
+        const namespaces = this.collectNamespaces(ast);
+        const symbols: IndexedThriftSymbol[] = [];
         for (const node of collectTopLevelTypes(ast)) {
             if (typeof node.name !== 'string' || node.name.length === 0) {
                 continue;
             }
-            this.symbols.add(this.toIndexedSymbol(uri, node, indexedFile.namespaces));
+            const symbol = this.toIndexedSymbol(uri, node, namespaces);
+            symbols.push(symbol);
+            this.symbols.add(symbol);
         }
+        const indexedFile: IndexedFile = {
+            uri,
+            text,
+            includes: this.collectIncludes(uri, ast),
+            namespaces,
+            symbols
+        };
+        this.files.set(uri.toString(), indexedFile);
         return indexedFile;
     }
 
@@ -241,20 +256,6 @@ export class WorkspaceIndex implements vscode.Disposable {
             }
         }
         return undefined;
-    }
-
-    private rebuildSymbols(): void {
-        const files = [...this.files.values()];
-        this.symbols.clear();
-        for (const file of files) {
-            const ast = ThriftParser.parseContentWithCache(file.uri.toString(), file.text);
-            for (const node of collectTopLevelTypes(ast)) {
-                if (typeof node.name !== 'string' || node.name.length === 0) {
-                    continue;
-                }
-                this.symbols.add(this.toIndexedSymbol(file.uri, node, file.namespaces));
-            }
-        }
     }
 
     private toIndexedSymbol(
