@@ -38,6 +38,46 @@ CI 性能断言阈值（超过则 CI 失败）：
 - medium: parser <100ms, formatter <100ms
 - large: parser <500ms, formatter <500ms
 
+## 真实语料端到端基准
+
+合成基准（`tests/perf/definition-benchmark.js`）的跳转已是亚毫秒级，无法反映真实工作区的 I/O、索引构建和保存后失效成本。`tests/perf/real-workspace-benchmark.js` 直接驱动生产代码路径，在 Apache Thrift 官方仓库上测量（本机 206 个 `.thrift`、17,467 行、30 个含 `include` 的文件）：
+
+```bash
+pnpm run perf:benchmark:real -- --iterations 20 --reps 5
+# 机器可读结果
+pnpm run perf:benchmark:real:json
+```
+
+基线结果保存在 `tests/perf/baseline-real-workspace.json`，优化后结果保存在 `tests/perf/optimized-real-workspace.json`。2026-12-03 的 p50 对比：
+
+| 场景 | 优化前 | 优化后 | 倍数 |
+|------|--------|--------|------|
+| 激活 → 索引就绪（206 文件） | 50.4ms | 31.7ms | 1.6x |
+| 保存后索引失效（单文件） | 24.63ms | 0.094ms | 262x |
+| F12 include 跳转（冷） | 0.039ms | 0.002ms | 21x |
+| F12 本地跳转（热） | 0.010ms | 0.005ms | 1.9x |
+| F12 workspace 符号（有索引，冷） | 0.038ms | 0.029ms | 1.3x |
+| F12 workspace 符号（无索引，冷） | 39.8ms | 34.4ms | 1.2x |
+| hover 大文件（热） | 0.201ms | 0.028ms | 7.2x |
+| hover 跨文件（热） | 0.131ms | 0.010ms | 13.6x |
+| hover workspace 符号（冷） | 41.1ms | 0.052ms | 787x |
+| 诊断全量（157 行含 include） | 1.60ms | 1.49ms | 1.1x |
+| 诊断增量 | 1.45ms | 1.40ms | 1.0x |
+
+计数变化：
+
+- 激活：SHA-256 调用 618 → 0（每文件 3 次），读取仍为 206 次。
+- 保存失效：解析 205 → 0，SHA-256 615 → 0。
+- 诊断全量：SHA-256 7 → 0，`document.getText()` 3.07 → 1.1 次。
+- 无索引 workspace 回退：仍为 205 次 `readFile` + 206 次解析（约 34ms）。
+
+结论与剩余瓶颈：
+
+- **不存在端到端 100x**。有索引时 F12 热路径原本就低于 0.02ms，没有物理空间；真实的 40ms 级延迟来自「该用索引却没用」的路径（hover 内部 definition provider 丢失了注入的 `workspaceIndex`）。
+- 剩余最慢路径是**无索引回退**（Restricted Mode 或索引尚未就绪）：一次 workspace 查找仍会读取并解析全部文件。正常激活流程会先完成索引再注册 provider，因此常规使用不会命中。
+- 诊断的用户感知延迟主要由 300ms 防抖决定，单次分析已降到约 1.5ms；继续优化分析本身的收益有限。
+- 激活的主要成本已是 206 次同步解析（约 30ms），I/O 已并发、哈希已移除；要再显著下降需要把索引改为后台渐进构建，代价是激活后短时间内跳转可能走回退路径。
+
 ---
 
 ## 配置调优
