@@ -100,8 +100,9 @@ jobs:
     if: ${{ startsWith(github.event.release.tag_name, 'thrift-support-v') }}
     runs-on: ubuntu-latest
     environment: vsce
-    env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT || secrets.VSCE_TOKEN }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Download VSIX artifact
         uses: actions/download-artifact@v4
@@ -109,15 +110,10 @@ jobs:
           name: vsix-artifact
           path: .
 
-      - name: Ensure VSCE token present
-        run: |
-          if [ -z "${VSCE_PAT}" ]; then
-            echo "VSCE_PAT/VSCE_TOKEN is not configured in repository or environment 'vsce'." >&2
-            exit 1
-          fi
-
       - name: Publish to VS Code Marketplace
-        run: npx @vscode/vsce publish --skip-duplicate --packagePath thrift-support-${{ needs.package.outputs.version }}.vsix
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: npx @vscode/vsce publish --oidc --skip-duplicate --packagePath "thrift-support-$VERSION.vsix"
 
   openvsx_publish:
     needs: [ package, github_release ]

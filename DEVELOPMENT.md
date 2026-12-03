@@ -8,19 +8,19 @@
 - pnpm: 11.5.0（由 package.json 的 packageManager 固定）
 - VS Code 引擎: ^1.75.0（与 package.json engines.vscode 一致）
 - TypeScript: ^5.9.3（与 devDependencies 一致）
-- @vscode/vsce: ^3.9.1（用于本地打包/发布）
+- @vscode/vsce: ^4.1.1（用于本地打包/发布）
 
 提示：如本地 Node 版本不同，可能导致安装或构建失败（如 undici 要求 Node >= 20.18.1）。建议使用 nvm-windows/Volta 等工具固定
 Node 版本。仓库提供 `.nvmrc` 和 `.node-version`，切换到 Node 24.16.0 后执行 `corepack enable`，再用 pnpm 安装依赖。
 
 ### vsce 升级说明
 
-项目已从旧版 `vsce` 升级到新版 `@vscode/vsce`，主要变化：
+项目使用 `@vscode/vsce` 4.x，主要变化：
 
-- 包名从 `vsce` 更改为 `@vscode/vsce`
+- 包名从旧版 `vsce` 更改为 `@vscode/vsce`
+- 4.x 支持 Marketplace OIDC trusted publishing（`vsce publish --oidc`），CI 发布不再需要长期 `VSCE_PAT`
 - 新增安全性增强：打包时会扫描潜在的敏感信息（API 密钥等）
 - 改进标签处理：支持标签名包含点号
-- 更好的错误处理和依赖项更新
 - 要求 Node.js >= 20.x.x（本项目使用 Node 24 LTS 满足要求）
 
 ## 项目架构与设计
@@ -420,10 +420,10 @@ npm run smoke:package
 
 - 仅验证产物内容：执行 `npm run smoke:package`，自动打包 VSIX 与 CLI tarball，并检查关键文件和 CLI `--version`。
 - 仅生成 `.vsix`：执行 `npm run package`，生成 `.vsix` 文件，可在 VS Code 中手动安装测试。
-- 本地直发 Marketplace：执行 `npm run publish`，需在环境变量或 CI Secrets 中配置 VSCE_PAT；Open VSX 需使用 ovsx CLI 或交由
+- 本地直发 Marketplace：执行 `npm run publish`，仍需在环境变量中配置 `VSCE_PAT`（OIDC 仅适用于 GitHub Actions）；Open VSX 需使用 ovsx CLI 或交由
   CI 发布（推荐）。
 
-注意：项目使用 `@vscode/vsce` 3.x，并通过 `pnpm exec vsce` 打包。如果遇到打包时的安全扫描警告，应优先清理对应文件；只有确认风险可接受时，才使用
+注意：项目使用 `@vscode/vsce` 4.x，并通过 `pnpm exec vsce` 打包。如果遇到打包时的安全扫描警告，应优先清理对应文件；只有确认风险可接受时，才使用
 `--allow-package-secrets` 或 `--allow-package-env-file` 标志绕过检查。
 
 ## 手动测试与历史脚本
@@ -445,7 +445,18 @@ npm run smoke:package
 - publish（.github/workflows/publish.yml）
     - 触发：GitHub Release 发布（release: published）；仅处理 `thrift-support-v*` 根扩展 release
     - 作用：安装依赖 → 构建 → 打包 VSIX → 上传到 GitHub Release → 发布到 VS Code Marketplace、Open VSX 与 npm CLI 包
-    - 凭据：VSCE_PAT/VSCE_TOKEN（Marketplace）、OVSX_PAT/OPENVSX_TOKEN（Open VSX）、npm OIDC trusted publishing，以及内置 GITHUB_TOKEN（上传 Release 附件）
+    - 凭据：VS Code Marketplace 使用 OIDC trusted publishing（`id-token: write`，不再读取 VSCE_PAT/VSCE_TOKEN）、OVSX_PAT/OPENVSX_TOKEN（Open VSX）、npm OIDC trusted publishing，以及内置 GITHUB_TOKEN（上传 Release 附件）
+
+### VS Code Marketplace Trusted Publishing（一次性手动配置）
+
+`vsce_publish` 通过 GitHub Actions OIDC 向 Marketplace 换取短期凭据（15 分钟），该 job 需要 `id-token: write`。Marketplace 侧必须存在匹配的 Trusted Publishing policy：
+
+1. 以发布者账号登录 https://marketplace.visualstudio.com/manage
+2. 打开 publisher `tanzz`，选择 **Trusted Publishing** → **Create**
+3. 填写 Policy name（如 `Release workflow`）、Repository owner `tzzs`、Repository `vsce-thrift-support`、Workflow `publish.yml`、Environment `vsce`（与 workflow 中的 `environment: vsce` 一致；留空表示不限制环境）
+4. 选择 **Create**
+
+这是 publisher 账号的一次性手动操作，无法通过仓库配置代替。**在 policy 创建并完成首次成功 token 交换之前，`vsce_publish` 会失败**。公开仓库无激活期限；私有仓库需在创建 policy 后 48 小时内运行一次工作流，首次成功交换后永久激活。
 
 建议流程：功能分支开发 → 合并到 master → 等待/审阅 release-please 生成的 Release PR → 合并 Release PR → 触发 publish
 自动发布。
