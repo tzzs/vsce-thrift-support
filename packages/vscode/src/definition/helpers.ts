@@ -89,7 +89,7 @@ export async function checkIncludeStatement(
     const quoteEnd = fullLineText.lastIndexOf('"') !== -1 ? fullLineText.lastIndexOf('"') : fullLineText.lastIndexOf('\'');
 
     if (position.character >= quoteStart && position.character <= quoteEnd) {
-        const resolvedPath = await resolveModulePath(includePath, documentDir);
+        const resolvedPath = await resolveModulePath(includePath, documentDir, document.uri, document.version);
         if (resolvedPath !== undefined) {
             try {
                 const uri = vscode.Uri.file(resolvedPath);
@@ -128,7 +128,7 @@ export async function findIncludeForNamespace(
         if (fileName === namespace) {
             return createLocation(document.uri, new vscode.Range(i, 0, i, 0));
         }
-        const resolvedPath = await resolveModulePath(includePath, documentDir);
+        const resolvedPath = await resolveModulePath(includePath, documentDir, document.uri, document.version);
         if (resolvedPath === undefined) {
             continue;
         }
@@ -147,7 +147,29 @@ export async function findIncludeForNamespace(
     return undefined;
 }
 
-export async function resolveModulePath(includePath: string, documentDir: string): Promise<string | undefined> {
+const resolvedModulePathCache = new Map<string, string>();
+const RESOLVED_MODULE_PATH_CACHE_MAX = 1000;
+
+function resolvedModulePathCacheKey(includePath: string, documentUri: vscode.Uri, version: number): string {
+    return `${documentUri.toString()}@${version}:${includePath}`;
+}
+
+export async function resolveModulePath(
+    includePath: string,
+    documentDir: string,
+    documentUri?: vscode.Uri,
+    version?: number
+): Promise<string | undefined> {
+    const cacheKey = documentUri !== undefined && version !== undefined
+        ? resolvedModulePathCacheKey(includePath, documentUri, version)
+        : undefined;
+    if (cacheKey !== undefined) {
+        const cached = resolvedModulePathCache.get(cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+    }
+
     const candidates: string[] = [];
     // 按文件目录优先、项目根目录回退的顺序构造候选（issue #88）。
     const bases = getIncludeBaseDirsForDir(documentDir);
@@ -171,18 +193,38 @@ export async function resolveModulePath(includePath: string, documentDir: string
     );
     if (testSafe !== undefined && !candidates.includes(testSafe)) { candidates.push(testSafe); }
 
+    let resolved: string | undefined;
+    let foundExisting = false;
     for (const candidate of candidates) {
         try {
             const normalized = path.normalize(candidate);
             const uri = vscode.Uri.file(normalized);
             await vscode.workspace.fs.stat(uri);
-            return normalized;
+            resolved = normalized;
+            foundExisting = true;
+            break;
         } catch {
             continue;
         }
     }
 
-    return candidates.length > 0 ? path.normalize(candidates[0]) : undefined;
+    if (resolved === undefined && candidates.length > 0) {
+        resolved = path.normalize(candidates[0]);
+    }
+
+    // Only cache a stat-confirmed path; a fallback candidate may start existing
+    // later without a document version change.
+    if (foundExisting && resolved !== undefined && cacheKey !== undefined) {
+        if (resolvedModulePathCache.size >= RESOLVED_MODULE_PATH_CACHE_MAX) {
+            const oldest = resolvedModulePathCache.keys().next().value;
+            if (oldest !== undefined) {
+                resolvedModulePathCache.delete(oldest);
+            }
+        }
+        resolvedModulePathCache.set(cacheKey, resolved);
+    }
+
+    return resolved;
 }
 
 export function isPrimitiveType(word: string): boolean {

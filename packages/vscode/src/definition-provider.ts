@@ -146,7 +146,8 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
             document.uri,
             document.getText(),
             searchTypeName,
-            wordRange
+            wordRange,
+            document.version
         );
         if (currentDocDefinition) {
             return currentDocDefinition;
@@ -161,8 +162,10 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
                 // Check if already open
                 const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === includedFile.toString());
                 let text = '';
+                let version: number | undefined;
                 if (openDoc) {
                     text = openDoc.getText();
+                    version = openDoc.version;
                 } else if (this.workspaceIndex !== undefined) {
                     text = await this.workspaceIndex.getText(includedFile);
                 } else {
@@ -179,7 +182,13 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
                     }
                 }
 
-                const definition = this.definitionLookup.findDefinitionInDocument(includedFile, text, searchTypeName);
+                const definition = this.definitionLookup.findDefinitionInDocument(
+                    includedFile,
+                    text,
+                    searchTypeName,
+                    undefined,
+                    version
+                );
                 if (definition) {
                     return definition;
                 }
