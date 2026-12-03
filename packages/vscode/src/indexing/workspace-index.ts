@@ -22,8 +22,8 @@ interface IndexedInclude {
     range: vscode.Range;
     /** 引号内路径的范围（用于 F12 命中判断）。 */
     pathRange: vscode.Range;
-    /** 目标文件在索引时是否存在。 */
-    exists: boolean;
+    /** 建索引时 include 所在行的文本，用于识别未保存的编辑。 */
+    lineText: string;
 }
 
 interface IndexedFile {
@@ -117,18 +117,28 @@ export class WorkspaceIndex implements vscode.Disposable {
 
     /**
      * 判断光标是否落在已索引的 include 路径上，并直接返回目标位置。
-     * 索引在构建时已经解析并校验过路径，因此热路径无需再 stat。
+     * 索引在构建时已经解析过路径，因此热路径无需再 stat。调用方传入当前行
+     * 文本用于识别未保存的编辑：行文本不一致时返回 undefined，让调用方回退
+     * 到读取 live buffer 的解析路径，避免跳到编辑前的旧 include。
      * @param uri 当前文件
      * @param position 光标位置
+     * @param lineText 当前光标所在行的文本（可选）
      * @returns include 目标位置；未命中返回 undefined
      */
-    public findIncludeAt(uri: vscode.Uri, position: vscode.Position): vscode.Location | undefined {
+    public findIncludeAt(
+        uri: vscode.Uri,
+        position: vscode.Position,
+        lineText?: string
+    ): vscode.Location | undefined {
         const file = this.files.get(uri.toString());
         if (file === undefined) {
             return undefined;
         }
         for (const include of file.includes) {
-            if (!include.exists) {
+            if (lineText !== undefined && include.lineText !== lineText) {
+                continue;
+            }
+            if (!this.fileExists(include.uri.fsPath)) {
                 continue;
             }
             if (position.line === include.pathRange.start.line &&
@@ -170,6 +180,23 @@ export class WorkspaceIndex implements vscode.Disposable {
             // Drop only this file's contributions. Re-parsing every indexed file
             // on each save turned one edit into an O(workspace) operation.
             this.symbols.removeByUri(key);
+        }
+        this.refreshKnownPath(uri);
+    }
+
+    /**
+     * 文件增删后同步已知路径集合，避免 include 探测继续把已删除文件当成存在。
+     * @param uri 发生变化的文件
+     */
+    private refreshKnownPath(uri: vscode.Uri): void {
+        if (this.knownPaths === undefined) {
+            return;
+        }
+        const normalized = path.normalize(uri.fsPath);
+        if (fs.existsSync(uri.fsPath)) {
+            this.knownPaths.add(normalized);
+        } else {
+            this.knownPaths.delete(normalized);
         }
     }
 
@@ -251,7 +278,7 @@ export class WorkspaceIndex implements vscode.Disposable {
                 uri: includeUri,
                 range: toVscodeRange(node.range),
                 pathRange: this.pathRangeFor(lines, node.range.start.line, node.path),
-                exists: this.fileExists(includeUri.fsPath)
+                lineText: lines[node.range.start.line] ?? ''
             });
         }
         return includes;

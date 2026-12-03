@@ -77,7 +77,7 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
         // so avoid resolveModulePath's filesystem probes on the hot path.
         // Feature-detect so lightweight index stubs in tests still work.
         const indexedInclude = typeof this.workspaceIndex?.findIncludeAt === 'function'
-            ? this.workspaceIndex.findIncludeAt(document.uri, position)
+            ? this.workspaceIndex.findIncludeAt(document.uri, position, document.lineAt(position.line).text)
             : undefined;
         if (indexedInclude) {
             return indexedInclude;
@@ -150,10 +150,14 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
             return undefined;
         }
 
+        // Snapshot the live buffer once; both the local lookup and include
+        // resolution must see unsaved edits.
+        const documentText = document.getText();
+
         // Search in current document
         const currentDocDefinition = this.definitionLookup.findDefinitionInDocument(
             document.uri,
-            document.getText(),
+            documentText,
             searchTypeName,
             wordRange,
             document.version
@@ -162,9 +166,14 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
             return currentDocDefinition;
         }
 
-        // Search in included files
-        const includedFiles = this.workspaceIndex?.getIncludedUris(document.uri) ??
-            getIncludedFiles(document, this.errorHandler);
+        // Search in included files. Resolve includes from the live text when the
+        // index supports it: the index may have been invalidated by a save and
+        // must not hide includes from the current buffer.
+        const includedFiles = this.workspaceIndex !== undefined &&
+            typeof this.workspaceIndex.getIncludedUrisForText === 'function'
+            ? this.workspaceIndex.getIncludedUrisForText(document.uri, documentText, document.version)
+            : this.workspaceIndex?.getIncludedUris(document.uri) ??
+                getIncludedFiles(document, this.errorHandler);
         const decoder = new TextDecoder('utf-8');
         for (const includedFile of includedFiles) {
             try {
