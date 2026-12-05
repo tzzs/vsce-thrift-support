@@ -59,10 +59,10 @@ jobs:
       - name: Run tests
         run: pnpm test
 
-      - name: Plugin coverage
+      - name: Plugin coverage (enforces thresholds)
         run: pnpm run coverage
 
-      - name: CLI coverage
+      - name: CLI coverage (enforces thresholds)
         run: pnpm run coverage:cli
 
       - name: CLI dogfood
