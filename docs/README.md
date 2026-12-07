@@ -18,8 +18,6 @@ Use this page as the repository-local map for agent and contributor documentatio
 | [performance-benchmark.md](performance-benchmark.md) | Performance benchmark usage | Update when benchmark thresholds or scripts change |
 | [../SECURITY.md](../SECURITY.md) | Supported versions, vulnerability reporting, telemetry statement, and trust boundaries | Update when security posture or Workspace Trust behavior changes |
 | [../tests/README.md](../tests/README.md) | Test directory taxonomy | Update when test directories or default test contracts change |
-| [../tests/TESTING.md](../tests/TESTING.md) | Mocha and VS Code mock rules | Update when test harness behavior changes |
-| [../tests/debug/README.md](../tests/debug/README.md) | Manual/debug script taxonomy | Update when debug scripts move or become canonical tests |
 
 ## Feedback Loop
 

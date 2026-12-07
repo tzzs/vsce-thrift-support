@@ -85,6 +85,46 @@ expect(
     `DEVELOPMENT.md must mention Node.js ${nodeMajor}.x and recommended ${nodeVersion}`
 );
 
+// The root agent instructions must stay a short map, not an encyclopedia.
+const agentsGuide = read("AGENTS.md");
+const agentsLineBudget = 60;
+expect(
+    agentsGuide.split("\n").length <= agentsLineBudget,
+    `AGENTS.md must stay under ${agentsLineBudget} lines (got ${agentsGuide.split("\n").length})`
+);
+
+// Every command the agent instructions mention must actually exist.
+for (const match of agentsGuide.matchAll(/(?:npm|pnpm) run ([a-zA-Z:._-]+)/g)) {
+    const script = match[1];
+    expect(
+        packageJson.scripts && packageJson.scripts[script] !== undefined,
+        `AGENTS.md references missing npm script: ${script}`
+    );
+}
+
+// The canonical test timeout is a contract, so keep the Mocha config pinned to it.
+const mocharc = JSON.parse(read(".mocharc.json"));
+expect(mocharc.timeout === 30000, ".mocharc.json must keep the 30s canonical test timeout");
+
+// The diagnostics rule catalog must stay in sync with the emitted rule IDs.
+const diagnosticCodesSource = read("packages/core/src/diagnostics/diagnostic-codes.ts");
+const emittedRuleIds = new Set(
+    [...diagnosticCodesSource.matchAll(/:\s*['"]([a-z]+\.[A-Za-z]+)['"]/g)].map((match) => match[1])
+);
+const catalogRuleIds = new Set(
+    [...read("docs/diagnostics-rules.md").matchAll(/^\| `([a-z]+\.[A-Za-z]+)` \|/gm)].map((match) => match[1])
+);
+expect(
+    emittedRuleIds.size > 0,
+    "failed to parse rule IDs from packages/core/src/diagnostics/diagnostic-codes.ts"
+);
+for (const ruleId of emittedRuleIds) {
+    expect(catalogRuleIds.has(ruleId), `docs/diagnostics-rules.md is missing rule ${ruleId}`);
+}
+for (const ruleId of catalogRuleIds) {
+    expect(emittedRuleIds.has(ruleId), `docs/diagnostics-rules.md documents unknown rule ${ruleId}`);
+}
+
 for (const workflowName of fs.readdirSync(path.join(root, ".github", "workflows"))) {
     if (!workflowName.endsWith(".yml") && !workflowName.endsWith(".yaml")) {
         continue;
@@ -106,9 +146,7 @@ for (const requiredPath of [
     "docs/README.md",
     "ARCHITECTURE.md",
     "DEVELOPMENT.md",
-    "tests/README.md",
-    "tests/TESTING.md",
-    "tests/debug/README.md"
+    "tests/README.md"
 ]) {
     expect(exists(requiredPath), `Missing required harness file: ${requiredPath}`);
 }
@@ -121,9 +159,7 @@ for (const markdownPath of [
     "DEVELOPMENT.md",
     "docs/PROJECT_MAP.md",
     "docs/README.md",
-    "tests/README.md",
-    "tests/TESTING.md",
-    "tests/debug/README.md"
+    "tests/README.md"
 ]) {
     checkMarkdownLinks(markdownPath);
 }
