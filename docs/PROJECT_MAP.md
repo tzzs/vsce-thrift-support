@@ -67,5 +67,6 @@ Rules:
 
 ## Harness Maintenance
 
+- Durable knowledge index: [docs/README.md](README.md).
 - Move repeated review comments into docs, tests, lints, or scripts.
 - Re-check this map when adding a new top-level directory, package, test class, generated output, or delivery gate.
