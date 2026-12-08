@@ -32,7 +32,7 @@ packages/vscode/src   -> packages/core/src + VS Code API
 tests                 -> compiled root out/ and package outputs via tests/require-hook.js
 ```
 
-边界规则：
+边界规则（`npm run check:boundaries` 与 ESLint 会强制校验）：
 
 - `packages/core/src/` 不依赖 VS Code API；共享语言语义、格式化、诊断规则和配置归一化应放在 core。
 - `packages/vscode/src/` 负责 provider 生命周期、命令注册、工作区索引、编辑器范围处理和 VS Code 配置桥接。
