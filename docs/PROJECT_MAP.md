@@ -67,9 +67,6 @@ Rules:
 
 ## Harness Maintenance
 
-- Keep `AGENTS.md` as a short map, not an encyclopedia.
-- Link durable knowledge from [docs/README.md](README.md).
-- Run `npm run harness:check` after changing agent entry docs, local Markdown links, Node/pnpm version anchors, or workflow Node setup.
+- Durable knowledge index: [docs/README.md](README.md).
 - Move repeated review comments into docs, tests, lints, or scripts.
-- Promote stable manual reproductions from `tests/debug/**` into canonical Mocha tests under `tests/src/**`.
 - Re-check this map when adding a new top-level directory, package, test class, generated output, or delivery gate.

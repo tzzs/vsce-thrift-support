@@ -44,7 +44,6 @@ export class ErrorHandler {
             this.aggregations.set(aggKey, {count: 1, lastMessage: errorMessage, component: context.component, operation: context.operation});
         }
 
-        // eslint-disable-next-line no-console
         console.error(`[${context.component}:${context.operation}] ${errorMessage}`);
     }
 

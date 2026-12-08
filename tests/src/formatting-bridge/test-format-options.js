@@ -100,4 +100,41 @@ describe('format-options', () => {
 
         assert.deepStrictEqual(vscodeResolved, cliResolved);
     });
+
+    function resolveWithSections(configSections) {
+        vscode.workspace.getConfiguration = (section) => ({
+            get: (key, def) => {
+                const sectionConfig = configSections[section] || {};
+                return Object.prototype.hasOwnProperty.call(sectionConfig, key) ? sectionConfig[key] : def;
+            }
+        });
+
+        const doc = {
+            uri: {fsPath: '/test.thrift'},
+            getText: () => 'struct User { 1: i32 id }',
+            lineAt: () => ({text: 'struct User { 1: i32 id }'})
+        };
+        const range = {start: {line: 0, character: 0}, end: {line: 0, character: 10}};
+        const editorOptions = {insertSpaces: true, tabSize: 4};
+
+        return resolveFormattingOptions(doc, range, editorOptions, false, {
+            computeInitialContext: () => ({indentLevel: 0, inStruct: false, inEnum: false, inService: false})
+        });
+    }
+
+    it('prefers thrift.format over the legacy thrift-support.formatting namespace', () => {
+        const resolved = resolveWithSections({
+            'thrift.format': {trailingComma: 'add'},
+            'thrift-support.formatting': {trailingComma: 'remove'}
+        });
+        assert.strictEqual(resolved.trailingComma, 'add');
+    });
+
+    it('falls back to the legacy namespace only when the current key is unset', () => {
+        const resolved = resolveWithSections({
+            'thrift.format': {},
+            'thrift-support.formatting': {trailingComma: 'remove'}
+        });
+        assert.strictEqual(resolved.trailingComma, 'remove');
+    });
 });
