@@ -72,7 +72,10 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
         position: vscode.Position,
         token: vscode.CancellationToken
     ): Promise<vscode.Definition | undefined> {
-        void token;
+        const cancelled = () => token?.isCancellationRequested === true;
+        if (cancelled()) {
+            return undefined;
+        }
         // F12 on an include path: the index already resolved and verified it,
         // so avoid resolveModulePath's filesystem probes on the hot path.
         // Feature-detect so lightweight index stubs in tests still work.
@@ -176,6 +179,9 @@ export class ThriftDefinitionProvider implements vscode.DefinitionProvider {
                 getIncludedFiles(document, this.errorHandler);
         const decoder = new TextDecoder('utf-8');
         for (const includedFile of includedFiles) {
+            if (cancelled()) {
+                return undefined;
+            }
             try {
                 // Check if already open
                 const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === includedFile.toString());

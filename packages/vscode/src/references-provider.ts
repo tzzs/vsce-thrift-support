@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import {ThriftFileWatcher} from './utils/file-watcher';
-import {CacheManager} from '@tanzz/thrift-core';
+import {CacheManager, hashContent} from '@tanzz/thrift-core';
 import {ErrorHandler} from '@tanzz/thrift-core';
 import {readThriftFile} from './utils/file-reader';
 import {config} from '@tanzz/thrift-core';
@@ -15,7 +15,7 @@ import {WorkspaceIndex} from './indexing/workspace-index';
  * ThriftReferencesProvider：提供引用查找与跨文件扫描。
  */
 export class ThriftReferencesProvider implements vscode.ReferenceProvider {
-    private isScanning = false;
+    private cacheGeneration = 0;
     private fileList: ThriftFileList;
 
     // 缓存管理器
@@ -64,8 +64,10 @@ export class ThriftReferencesProvider implements vscode.ReferenceProvider {
 
         const symbolName = document.getText(wordRange);
         const documentText = document.getText();
+        const contentHash = hashContent(documentText);
+        const ast = this.astCache.get(document, documentText, contentHash);
         const symbolType = getSymbolType(document, position, symbolName, {
-            getCachedAst: (doc) => this.astCache.get(doc)
+            getCachedAst: () => ast
         });
 
         if (symbolType === null) {
@@ -80,7 +82,8 @@ export class ThriftReferencesProvider implements vscode.ReferenceProvider {
 
         // 创建缓存键
         const includeDeclaration = context?.includeDeclaration === true;
-        const cacheKey = `${document.uri.fsPath}:${symbolName}:${symbolType}:${includeDeclaration}:${hashText(documentText)}`;
+        const indexVersion = this.workspaceIndex?.symbolVersion ?? 0;
+        const cacheKey = `${document.uri.toString()}:${symbolName}:${symbolType}:${includeDeclaration}:${contentHash}:${indexVersion}`;
 
         // 使用缓存管理器检查缓存
         const cacheName = 'references';
@@ -96,73 +99,68 @@ export class ThriftReferencesProvider implements vscode.ReferenceProvider {
             symbolName,
             symbolType,
             includeDeclaration,
-            {errorHandler: this.errorHandler},
+            {errorHandler: this.errorHandler, ast},
             token
         );
         references.push(...currentDocRefs);
 
-        // 限制全局扫描频率，避免频繁触发
-        if (this.isScanning) {
-            return references;
-        }
+        const generation = this.cacheGeneration;
+        const thriftFiles = await this.getThriftFiles();
 
-        this.isScanning = true;
-
-        try {
-            // 智能文件列表更新 - 只在需要时更新
-            const thriftFiles = await this.getThriftFiles();
-
-            for (const file of thriftFiles) {
-                if (token.isCancellationRequested) {
-                    break;
-                }
-
-                if (file.fsPath === document.uri.fsPath) {
-                    continue; // Skip current document, already processed
-                }
-
-                const text = await this.errorHandler.wrapAsync(
-                    () => this.readIndexedOrWorkspaceFile(file),
-                    {
-                        component: 'ThriftReferencesProvider',
-                        operation: 'readThriftFile',
-                        filePath: file?.fsPath || 'unknown',
-                        additionalInfo: {symbolName}
-                    },
-                    undefined
-                );
-                if (text === undefined) {
-                    continue;
-                }
-
-                const refs = this.errorHandler.wrapSync(
-                    () => findReferencesInDocument(
-                        file,
-                        text,
-                        symbolName,
-                        symbolType,
-                        includeDeclaration,
-                        {errorHandler: this.errorHandler},
-                        token
-                    ),
-                    {
-                        component: 'ThriftReferencesProvider',
-                        operation: 'findReferencesInFile',
-                        filePath: file?.fsPath || 'unknown',
-                        additionalInfo: {symbolName}
-                    },
-                    []
-                );
-                if (refs) { references.push(...refs); }
+        for (const file of thriftFiles) {
+            if (token.isCancellationRequested) {
+                return [];
             }
 
-            // 缓存结果
-            this.cacheManager.set(cacheName, cacheKey, [...references]);
+            if (file.fsPath === document.uri.fsPath) {
+                continue; // Skip current document, already processed
+            }
 
-            return references;
-        } finally {
-            this.isScanning = false;
+            const text = await this.errorHandler.wrapAsync(
+                () => this.readIndexedOrWorkspaceFile(file),
+                {
+                    component: 'ThriftReferencesProvider',
+                    operation: 'readThriftFile',
+                    filePath: file?.fsPath || 'unknown',
+                    additionalInfo: {symbolName}
+                },
+                undefined
+            );
+            // Every match contains the literal identifier. The AST still
+            // distinguishes declarations, comments and longer identifiers.
+            if (text === undefined || !text.includes(symbolName)) {
+                continue;
+            }
+
+            const refs = this.errorHandler.wrapSync(
+                () => findReferencesInDocument(
+                    file,
+                    text,
+                    symbolName,
+                    symbolType,
+                    includeDeclaration,
+                    {errorHandler: this.errorHandler},
+                    token
+                ),
+                {
+                    component: 'ThriftReferencesProvider',
+                    operation: 'findReferencesInFile',
+                    filePath: file?.fsPath || 'unknown',
+                    additionalInfo: {symbolName}
+                },
+                []
+            );
+            if (refs) { references.push(...refs); }
         }
+
+        if (token.isCancellationRequested) {
+            return [];
+        }
+        // A file watcher may invalidate the results while a read is in flight.
+        if (this.cacheGeneration === generation && (this.workspaceIndex?.symbolVersion ?? 0) === indexVersion) {
+            this.cacheManager.set(cacheName, cacheKey, [...references]);
+        }
+        return references;
     }
 
     /**
@@ -174,6 +172,7 @@ export class ThriftReferencesProvider implements vscode.ReferenceProvider {
     }
 
     public clearReferenceCaches(): void {
+        this.cacheGeneration++;
         this.cacheManager.clear('references');
         this.astCache.clear();
     }
@@ -205,14 +204,6 @@ export class ThriftReferencesProvider implements vscode.ReferenceProvider {
         }
         return readThriftFile(uri);
     }
-}
-
-function hashText(text: string): string {
-    let hash = 0;
-    for (let i = 0; i < text.length; i++) {
-        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    }
-    return hash.toString(36);
 }
 
 /**

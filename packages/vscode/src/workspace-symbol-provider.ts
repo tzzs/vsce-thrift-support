@@ -150,8 +150,14 @@ export class ThriftWorkspaceSymbolProvider {
 
     private getSymbolsFromWorkspaceIndex(query: string): vscode.SymbolInformation[] {
         const indexedSymbols = this.workspaceIndex?.getAllSymbols() ?? [];
-        const symbols = indexedSymbols.map(symbol => this.toSymbolInformation(symbol));
-        return this.filterSymbols(symbols, query);
+        const pattern = query.toLowerCase();
+        const results: vscode.SymbolInformation[] = [];
+        for (const symbol of indexedSymbols) {
+            if (!pattern || symbol.name.toLowerCase().includes(pattern) || symbol.namespace?.toLowerCase().includes(pattern) === true) {
+                results.push(this.toSymbolInformation(symbol));
+            }
+        }
+        return results;
     }
 
     private toSymbolInformation(symbol: IndexedThriftSymbol): vscode.SymbolInformation {

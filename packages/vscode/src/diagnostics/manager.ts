@@ -11,8 +11,7 @@ import {ThriftIssue} from '@tanzz/thrift-core';
 import type {DiagnosticsRuleOptions} from '@tanzz/thrift-core';
 import {logDiagnostics} from './logger';
 import {
-    buildBlockCache,
-    buildMemberCache,
+    buildAnalysisCaches,
     buildMemberCacheForNode,
     createBlockCache,
     createMemberCache,
@@ -113,7 +112,19 @@ export class DiagnosticManager {
         const triggerInfo = typeof triggerSource === 'string' && triggerSource.length > 0 ? ` (triggered by ${triggerSource})` : '';
         const dirtyInfo = dirtyLineCount !== undefined ? `, dirtyLines=${dirtyLineCount}` : '';
 
+        const prevState = this.documentStates.get(key);
+        const hasPending = this.scheduler.hasPending(key);
+        // Debouncing can combine edits in different blocks. A partial update
+        // must cover all outstanding changes, or fall back to a full pass.
+        if (hasPending && prevState?.dirtyRange && dirtyRange) {
+            dirtyRange = {
+                startLine: Math.min(prevState.dirtyRange.startLine, dirtyRange.startLine),
+                endLine: Math.max(prevState.dirtyRange.endLine, dirtyRange.endLine)
+            };
+            dirtyRanges = [dirtyRange];
+        }
         const useIncremental = config.incremental.analysisEnabled &&
+            (!hasPending || prevState?.useIncrementalDiagnostics === true) &&
             dirtyLineCount !== undefined &&
             dirtyLineCount <= config.incremental.maxDirtyLines &&
             includesMayChange !== true &&
@@ -125,16 +136,15 @@ export class DiagnosticManager {
 
         logDiagnostics(`[Diagnostics] Schedule analysis for ${path.basename(doc.uri.fsPath)}, immediate=${String(immediate)}, skipDependents=${String(skipDependents)}${triggerInfo}${dirtyInfo}`);
 
-        const prevState = this.documentStates.get(key);
-
         const scheduled = this.scheduler.schedule(
             doc,
             {
                 immediate,
+                dependenciesChanged: triggerSource === 'dependency' || triggerSource === 'fileSystemChange',
                 throttleState: prevState
             },
-            () => {
-                void this.performAnalysis(doc);
+            async () => {
+                await this.performAnalysis(doc);
             },
             (timeout: NodeJS.Timeout) => {
                 void timeout;
@@ -142,27 +152,27 @@ export class DiagnosticManager {
             }
         );
 
-        if (!scheduled && prevState?.isAnalyzing !== true) {
-            void 0;
+        if (!scheduled) {
+            return;
         }
 
         // Update state to reflect pending analysis parameters
         const nextState: DocumentDiagnosticState = {
             ...(prevState ?? {}),
             version: doc.version,
-            isAnalyzing: prevState?.isAnalyzing ?? false, // Don't flip here, scheduler flips when running
+            isAnalyzing: false,
             lastAnalysis: prevState?.lastAnalysis,
             dirtyLineCount,
             includesMayChange,
             useCachedIncludes: useIncremental,
             useIncrementalDiagnostics: useIncremental,
             dirtyRange: dirtyRange ? {...dirtyRange} : undefined,
-            dirtyRanges: dirtyRanges?.map(range => ({...range})) ?? prevState?.dirtyRanges,
+            dirtyRanges: dirtyRanges?.map(range => ({...range})),
             lastDiagnostics: prevState?.lastDiagnostics
         };
         this.documentStates.set(key, nextState);
 
-        if (scheduled && !skipDependents) {
+        if (!skipDependents) {
             const dependents = this.getDependentFiles(key);
             for (const dependentFile of dependents) {
                 const dependentDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === dependentFile);
@@ -325,10 +335,13 @@ export class DiagnosticManager {
         const key = this.getDocumentKey(doc);
         logDiagnostics(`[Diagnostics] Starting analysis for ${path.basename(doc.uri.fsPath)}`);
 
-        const state = this.documentStates.get(key) ?? {version: doc.version, isAnalyzing: false};
-        state.isAnalyzing = true;
-        state.version = doc.version;
+        const state: DocumentDiagnosticState = {
+            ...this.documentStates.get(key),
+            isAnalyzing: true,
+            version: doc.version
+        };
         this.documentStates.set(key, state);
+        const isCurrent = () => this.documentStates.get(key) === state && state.version === doc.version;
 
         let analysisResult: vscode.Diagnostic[] = [];
         try {
@@ -337,7 +350,7 @@ export class DiagnosticManager {
                 async () => {
                     try {
                         const text = doc.getText();
-                        const includedFiles = getIncludedFiles(doc, this.workspaceIndex, text);
+                        const includedFiles = text.includes('include') ? getIncludedFiles(doc, this.workspaceIndex, text) : [];
                         const cachedIncludedTypes = state.useCachedIncludes === true
                             ? collectIncludedTypesFromCache(includedFiles)
                             : null;
@@ -351,6 +364,11 @@ export class DiagnosticManager {
                                 text
                             );
 
+                        // An edit or close can supersede this request while we
+                        // wait for an include. Never overwrite the new state.
+                        if (!isCurrent()) {
+                            return [];
+                        }
                         if (!cachedIncludedTypes) {
                             this.dependencyManager.trackFileDependencies(doc, includedFiles);
                         }
@@ -448,10 +466,13 @@ export class DiagnosticManager {
                         if (!usedPartial) {
                             const ast = ThriftParser.parseWithCacheByVersion(doc.uri.toString(), text, doc.version);
                             issues = analyzeThriftAst(ast, lines, includedTypes, undefined, undefined, getDiagnosticsRuleOptions());
-                            state.lastAst = ast;
+                            // Incremental updates replace body on this private
+                            // snapshot, leaving the parser's cached AST intact.
+                            state.lastAst = {...ast};
                             state.lastAnalysisContext = buildAnalysisContext(ast);
-                            state.lastBlockCache = buildBlockCache(ast, lines, issues);
-                            state.lastMemberCache = buildMemberCache(ast, lines, issues);
+                            const caches = buildAnalysisCaches(ast, lines, issues);
+                            state.lastBlockCache = caches.blocks;
+                            state.lastMemberCache = caches.members;
                             state.blockAstCache = new Map();
                         }
 
@@ -485,7 +506,9 @@ export class DiagnosticManager {
                             filePath: doc.uri.fsPath,
                             additionalInfo: {documentVersion: doc.version}
                         });
-                        this.collection.set(doc.uri, []);
+                        if (isCurrent()) {
+                            this.collection.set(doc.uri, []);
+                        }
                         return [];
                     }
                 },
@@ -494,7 +517,6 @@ export class DiagnosticManager {
         } finally {
             state.isAnalyzing = false;
             state.lastAnalysis = Date.now();
-            this.documentStates.set(key, state);
         }
         return analysisResult;
     }

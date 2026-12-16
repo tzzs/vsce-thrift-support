@@ -1,37 +1,40 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
+import {CacheManager, collectIncludes, config, ErrorHandler, ThriftParser} from '@tanzz/thrift-core';
 import {ThriftDefinitionProvider} from './definition-provider';
-import {CacheManager} from '@tanzz/thrift-core';
 import {readThriftFile} from './utils/file-reader';
-import {ThriftParser} from '@tanzz/thrift-core';
-import {collectIncludes} from '@tanzz/thrift-core';
-import {ErrorHandler} from '@tanzz/thrift-core';
 import {resolveIncludePathSyncLoose} from './utils/include-path-resolver';
-import {config} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
 import {WorkspaceIndex} from './indexing/workspace-index';
 import {createLocation} from './utils/vscode-utils';
+
+type ReadLine = (line: number) => string;
+const PREVIEW_LINES = 6;
+
+// Incomplete declarations may extend past EOF while the user is typing.
+function documentLines(document: vscode.TextDocument): ReadLine {
+    return line => line >= document.lineCount ? '' : document.lineAt(line).text;
+}
 
 /**
  * ThriftHoverProvider：提供符号悬停文档展示。
  */
 export class ThriftHoverProvider implements vscode.HoverProvider {
-
-    // Lazily-created definition provider, scoped to this instance (no static state).
-    private definitionProvider: ThriftDefinitionProvider | null = null;
-
-    // 缓存管理器
-    private cacheManager: CacheManager;
-
-    // 错误处理器
-    private errorHandler: ErrorHandler;
-
-    // 工作区索引：透传给内部 definition provider，避免 hover 走全量扫描回退
+    private readonly definitionProvider: ThriftDefinitionProvider;
+    private readonly cacheManager: CacheManager;
+    private readonly errorHandler: ErrorHandler;
     private readonly workspaceIndex?: WorkspaceIndex;
 
-    constructor(deps?: Partial<CoreDependencies>) {
+    constructor(deps?: Partial<CoreDependencies>, definitionProvider?: ThriftDefinitionProvider) {
         this.cacheManager = deps?.cacheManager ?? new CacheManager();
         this.errorHandler = deps?.errorHandler ?? new ErrorHandler();
         this.workspaceIndex = deps?.workspaceIndex;
+        // Reuse the F12 provider. Registering its caches again discards warm locations.
+        this.definitionProvider = definitionProvider ?? new ThriftDefinitionProvider({
+            cacheManager: this.cacheManager,
+            errorHandler: this.errorHandler,
+            workspaceIndex: this.workspaceIndex
+        });
 
         // 注册缓存配置
         this.cacheManager.registerCache('hoverIncludes', {
@@ -50,9 +53,7 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
     public clearCache(): void {
         this.cacheManager.clear('hoverIncludes');
         this.cacheManager.clear('hoverContent');
-        if (this.definitionProvider) {
-            this.definitionProvider.clearCache();
-        }
+        this.definitionProvider.clearCache();
     }
 
     /**
@@ -63,53 +64,51 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
         position: vscode.Position,
         token: vscode.CancellationToken
     ): Promise<vscode.Hover | undefined> {
+        if (token.isCancellationRequested) {
+            return undefined;
+        }
+        const version = document.version;
         return this.errorHandler.wrapAsync(async () => {
-            // 使用单例定义提供器，避免重复创建实例
-            const defProvider = this.getDefinitionProvider();
-            const def = await defProvider.provideDefinition(document, position, token);
+            const def = await this.definitionProvider.provideDefinition(document, position, token);
             const loc = this.normalizeDefinition(def);
-            if (!loc) {
+            if (!loc || token.isCancellationRequested || document.version !== version) {
                 return undefined;
             }
 
-            // Only allow hover for definitions in current document or explicitly included files
-            const allowed = new Set<string>();
-            allowed.add(document.uri.fsPath);
-            const includes = this.getIncludedFiles(document);
-            for (const u of includes) {
-                allowed.add(u.fsPath);
-            }
-            if (!allowed.has(loc.uri.fsPath)) {
-                return undefined;
+            // Local hovers need neither an include scan nor a copy of the buffer.
+            const local = loc.uri.toString() === document.uri.toString();
+            let readLine: ReadLine;
+            if (local) {
+                readLine = documentLines(document);
+            } else {
+                // F12 may return a workspace match. Only preview explicit, safe includes.
+                if (vscode.workspace.isTrusted === false || !this.getIncludedFiles(document).has(loc.uri.toString())) {
+                    return undefined;
+                }
+                const included = await this.readIncludedLines(loc.uri);
+                if (!included || token.isCancellationRequested || document.version !== version) {
+                    return undefined;
+                }
+                readLine = included;
             }
 
-            // 使用文件内容读取器获取内容（按 URI + 版本缓存，避免每次 hover 读盘）
-            const content = await this.readHoverContent(loc.uri);
-            if (content === undefined) {
-                return undefined;
-            }
-            const defLineIndex = loc.range.start.line;
-            const lines = content.split('\n');
-
-            // Extract the definition line and preceding doc comments
-            const defLine = lines[defLineIndex] ?? '';
-            const docLines = this.extractLeadingDocComments(lines, defLineIndex);
-
-            if (!defLine.trim() && docLines.length === 0) {
+            const signature = this.previewDeclaration(readLine, loc.range);
+            const docLines = this.extractLeadingDocComments(readLine, loc.range.start.line);
+            if (!signature && docLines.length === 0) {
                 return undefined;
             }
 
             const md = new vscode.MarkdownString();
-            const signature = defLine.trim();
             if (signature) {
                 md.appendCodeblock(signature, 'thrift');
             }
-
             if (docLines.length > 0) {
-                md.appendMarkdown('\n');
-                md.appendMarkdown(docLines.join('\n'));
+                md.appendMarkdown('\n\n' + docLines.join('\n'));
             }
-
+            if (!local) {
+                md.appendMarkdown('\n\n---\n\n');
+                md.appendText(`${path.basename(loc.uri.fsPath)}:${loc.range.start.line + 1}`);
+            }
             return new vscode.Hover(md);
         }, {
             component: 'ThriftHoverProvider',
@@ -119,31 +118,56 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
         }, undefined);
     }
 
-    private async readHoverContent(uri: vscode.Uri): Promise<string | undefined> {
-        const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
-        // Open documents are keyed by version; disk files rely on the file
-        // watcher (clearCache) to invalidate.
-        const cacheKey = openDoc !== undefined
-            ? `${uri.toString()}@v${openDoc.version}`
-            : uri.toString();
-        const cached = this.cacheManager.get<string>('hoverContent', cacheKey);
-        if (cached !== undefined) {
-            return cached;
+    private async readIncludedLines(uri: vscode.Uri): Promise<ReadLine | undefined> {
+        const key = uri.toString();
+        const openDoc = vscode.workspace.textDocuments.find(d => d.uri.toString() === key);
+        if (openDoc) {
+            return documentLines(openDoc);
         }
-        const content = await readThriftFile(uri);
-        if (content !== undefined) {
-            this.cacheManager.set('hoverContent', cacheKey, content);
+
+        // Only closed files use the watcher-invalidated cache. Split them once
+        // and reuse the text already fetched by definition lookup when indexed.
+        let lines = this.cacheManager.get<string[]>('hoverContent', key);
+        if (!lines) {
+            const text = this.workspaceIndex
+                ? await this.workspaceIndex.getText(uri)
+                : await readThriftFile(uri);
+            if (text === undefined) {
+                return undefined;
+            }
+            lines = text.split(/\r?\n/);
+            this.cacheManager.set('hoverContent', key, lines);
         }
-        return content;
+        return line => lines[line] ?? '';
     }
 
-    private getDefinitionProvider(): ThriftDefinitionProvider {
-        this.definitionProvider ??= new ThriftDefinitionProvider({
-            cacheManager: this.cacheManager,
-            errorHandler: this.errorHandler,
-            workspaceIndex: this.workspaceIndex
-        });
-        return this.definitionProvider;
+    private previewDeclaration(readLine: ReadLine, range: vscode.Range): string {
+        const first = readLine(range.start.line);
+        const signature = first.trim();
+        // The parser ends braced declarations on the line after the closing
+        // brace, while constants and RPCs end on the final declaration line.
+        const block = /^(?:struct|union|exception|enum|senum|service|interaction)\b/.test(signature);
+        const last = range.end.line - (block ? 1 : 0);
+        if (last <= range.start.line) {
+            return signature;
+        }
+        const indent = first.slice(0, first.length - first.trimStart().length);
+        const preview = [signature];
+        const end = Math.min(last, range.start.line + PREVIEW_LINES - 1);
+        for (let i = range.start.line + 1; i <= end; i++) {
+            const line = readLine(i).trimEnd();
+            preview.push(line.startsWith(indent) ? line.slice(indent.length) : line);
+        }
+        if (end < last) {
+            const closing = block ? readLine(last).trim() : '';
+            if (!closing.startsWith('}') || last > end + 1) {
+                preview.push('  // …');
+            }
+            if (closing.startsWith('}')) {
+                preview.push(closing);
+            }
+        }
+        return preview.join('\n');
     }
 
     private normalizeDefinition(
@@ -169,92 +193,63 @@ export class ThriftHoverProvider implements vscode.HoverProvider {
         return undefined;
     }
 
-    private getIncludedFiles(document: vscode.TextDocument): vscode.Uri[] {
-        // 缓存键必须包含版本号：编辑 include 行后立即失效，而不是等文件保存。
-        const cacheKey = `${document.uri.toString()}@v${document.version}`;
-        const cacheName = 'hoverIncludes';
-
-        // 检查缓存
-        const cached = this.cacheManager.get<vscode.Uri[]>(cacheName, cacheKey);
-        if (cached) {
-            return cached;
+    private getIncludedFiles(document: vscode.TextDocument): ReadonlySet<string> {
+        const uri = document.uri.toString();
+        const cacheKey = `${uri}@v${document.version}`;
+        const cached = this.cacheManager.get<{
+            document: WeakRef<vscode.TextDocument>;
+            files: ReadonlySet<string>;
+        }>('hoverIncludes', cacheKey);
+        // Versions can restart when a document is closed and reopened.
+        if (cached?.document.deref() === document) {
+            return cached.files;
         }
 
-        const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
-        const includedFiles: vscode.Uri[] = [];
-
+        const ast = ThriftParser.parseWithCacheByVersion(uri, document.getText(), document.version);
+        const files = new Set<string>();
         for (const includeNode of collectIncludes(ast)) {
-            const includePath = includeNode.path;
-            // 先按文件目录、再按项目根目录解析，兼容以项目根为基准书写的 include（issue #88）
-            const fullPath = resolveIncludePathSyncLoose(includePath, document.uri);
-            if (fullPath === undefined) { continue; }
-            const uri = this.errorHandler.safe(() => vscode.Uri.file(fullPath), undefined);
-            if (uri) {
-                includedFiles.push(uri);
+            const fullPath = resolveIncludePathSyncLoose(includeNode.path, document.uri);
+            if (fullPath !== undefined) {
+                files.add(vscode.Uri.file(fullPath).toString());
             }
         }
-
-        // 缓存结果
-        this.cacheManager.set(cacheName, cacheKey, includedFiles);
-        return includedFiles;
+        this.cacheManager.set('hoverIncludes', cacheKey, {document: new WeakRef(document), files});
+        return files;
     }
 
-    private extractLeadingDocComments(lines: string[], defLineIndex: number): string[] {
-        const results: string[] = [];
+    private extractLeadingDocComments(readLine: ReadLine, defLineIndex: number): string[] {
         let i = defLineIndex - 1;
         if (i < 0) {
-            return results;
+            return [];
+        }
+        // Allow one blank line before the definition.
+        let line = readLine(i);
+        if (!line.trim() && i > 0) {
+            line = readLine(--i);
         }
 
-        const trim = (s: string) => s.replace(/\s+$/, '');
-
-        // Allow up to one blank line between the definition and its doc comments
-        let blanks = 0;
-        while (i >= 0 && trim(lines[i] || '') === '' && blanks < 1) {
-            blanks++;
-            i--;
-        }
-        if (i < 0) {
-            return results;
-        }
-
-        // Handle block comments ending right above the definition (possibly after one blank line).
-        // Inline block comments on code lines are not documentation for the next declaration.
-        if (this.isBlockCommentEndLine(lines[i] ?? '')) {
-            const block: string[] = [];
-            let foundStart = false;
-            while (i >= 0) {
-                const t = lines[i];
-                block.push(t);
-                if (/^\s*\/\*/.test(t)) {
-                    foundStart = true;
-                    break;
+        // Inline block comments on code lines belong to the previous declaration.
+        if (this.isBlockCommentEndLine(line)) {
+            const block = [line];
+            while (!/^\s*\/\*/.test(line)) {
+                if (i === 0) {
+                    return [];
                 }
-                i--;
+                line = readLine(--i);
+                block.push(line);
             }
-            if (!foundStart) {
-                return results;
-            }
-            block.reverse();
-            const cleaned = this.cleanBlockComment(block);
-            results.push(...cleaned);
-            return results;
+            return this.cleanBlockComment(block.reverse());
         }
 
-        // Handle consecutive line comments (// ..., /// ..., # ...)
-        if (this.isLineDocComment(lines[i] ?? '')) {
-            const group: string[] = [];
-            while (i >= 0 && this.isLineDocComment(lines[i] ?? '')) {
-                group.push(lines[i]);
-                i--;
+        const group: string[] = [];
+        while (this.isLineDocComment(line)) {
+            group.push(this.cleanLineDocComment(line));
+            if (i === 0) {
+                break;
             }
-            group.reverse();
-            const cleaned = group.map(s => this.cleanLineDocComment(s));
-            results.push(...cleaned);
-            return results;
+            line = readLine(--i);
         }
-
-        return results;
+        return group.reverse();
     }
 
     private isBlockCommentEndLine(line: string): boolean {

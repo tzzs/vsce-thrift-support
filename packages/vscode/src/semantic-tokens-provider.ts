@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import {ThriftParser, nodes, ErrorHandler, parseContainerTypeInfo} from '@tanzz/thrift-core';
+import {ThriftParser, nodes, ErrorHandler} from '@tanzz/thrift-core';
 import type {Range as CoreRange} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
 import {PRIMITIVE_TYPES, CONTAINER_KEYWORDS} from './utils/thrift-constants';
@@ -131,14 +131,10 @@ function emitTypeReferenceTokens(
     typeText: string,
     typeRange: CoreRange | undefined
 ): void {
-    if (!typeRange || !typeText) {
+    if (!typeRange || !typeText || PRIMITIVE_TYPES.has(typeText)) {
         return;
     }
     if (typeRange.start.line !== typeRange.end.line) {
-        return;
-    }
-    if (parseContainerTypeInfo(typeText)) {
-        scanIdentifierTokens(out, typeText, typeRange);
         return;
     }
     scanIdentifierTokens(out, typeText, typeRange);
@@ -258,6 +254,7 @@ export function buildSemanticTokensFromAst(ast: nodes.ThriftDocument): RawSemant
  * AST-driven semantic tokens provider.
  */
 export class ThriftSemanticTokensProvider implements vscode.DocumentSemanticTokensProvider {
+    private readonly results = new WeakMap<vscode.TextDocument, {version: number; tokens: vscode.SemanticTokens}>();
     private readonly legend: vscode.SemanticTokensLegend;
     private readonly errorHandler: ErrorHandler;
 
@@ -279,6 +276,10 @@ export class ThriftSemanticTokensProvider implements vscode.DocumentSemanticToke
                 return new vscode.SemanticTokens(new Uint32Array(0));
             }
 
+            const cached = this.results.get(document);
+            if (cached && cached.version === document.version) {
+                return cached.tokens;
+            }
             const ast = this.errorHandler.wrapSync(() => {
                 return ThriftParser.parseWithCacheByVersion(
                     document.uri.fsPath,
@@ -300,16 +301,16 @@ export class ThriftSemanticTokensProvider implements vscode.DocumentSemanticToke
 
             for (const t of raw) {
                 if (token.isCancellationRequested) {
-                    break;
+                    return new vscode.SemanticTokens(new Uint32Array(0));
                 }
-                builder.push(
-                    new vscode.Range(t.line, t.startChar, t.line, t.startChar + t.length),
-                    SEMANTIC_TOKEN_TYPES[t.tokenType],
-                    expandModifiers(t.tokenModifiers)
-                );
+                builder.push(t.line, t.startChar, t.length, t.tokenType, t.tokenModifiers);
             }
 
-            return builder.build();
+            const tokens = builder.build();
+            if (typeof document.version === 'number') {
+                this.results.set(document, {version: document.version, tokens});
+            }
+            return tokens;
         } catch (error) {
             this.errorHandler.handleError(error, {
                 component: 'ThriftSemanticTokensProvider',
@@ -319,16 +320,6 @@ export class ThriftSemanticTokensProvider implements vscode.DocumentSemanticToke
             return new vscode.SemanticTokens(new Uint32Array(0));
         }
     }
-}
-
-function expandModifiers(mask: number): string[] {
-    const out: string[] = [];
-    for (let i = 0; i < SEMANTIC_TOKEN_MODIFIERS.length; i++) {
-        if ((mask & (1 << i)) !== 0) {
-            out.push(SEMANTIC_TOKEN_MODIFIERS[i]);
-        }
-    }
-    return out;
 }
 
 /**

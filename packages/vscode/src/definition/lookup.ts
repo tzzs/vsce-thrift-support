@@ -34,6 +34,11 @@ export class DefinitionLookup {
         if (cached !== undefined) {
             return cached[0];
         }
+        // A declaration necessarily contains the literal identifier. Keep
+        // cache hits constant-time and only filter cold scans before parsing.
+        if (!text.includes(typeName)) {
+            return undefined;
+        }
 
         // Versioned parses reuse the AST cache. Unversioned files (disk reads,
         // workspace index text) are parsed directly: the content-hash cache

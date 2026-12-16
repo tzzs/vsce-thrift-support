@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import {ThriftParser} from '@tanzz/thrift-core';
+import {hashContent, ThriftParser} from '@tanzz/thrift-core';
 import {nodes} from '@tanzz/thrift-core';
 import {config} from '@tanzz/thrift-core';
 import {MemoryAwareCacheManager} from '@tanzz/thrift-core';
@@ -60,34 +60,20 @@ export class AstCache {
      * @param document - Document to parse.
      * @returns Parsed AST document.
      */
-    public get(document: vscode.TextDocument): nodes.ThriftDocument {
+    public get(document: vscode.TextDocument, text = document.getText(), contentHash = hashContent(text)): nodes.ThriftDocument {
         const cacheKey = document.uri.fsPath;
-        const contentHash = this.hashContent(document.getText()); // Hash content for comparison
         const cached = cacheManager.get<CachedAstEntry>('references-ast', cacheKey);
 
         if (cached && cached.contentHash === contentHash) {
             return cached.ast;
         }
 
-        const parser = new ThriftParser(document.getText());
+        const parser = new ThriftParser(text);
         const ast = parser.parse();
 
         cacheManager.set('references-ast', cacheKey, {ast, contentHash});
 
         return ast;
-    }
-
-    /**
-     * Helper to create a simple hash of content
-     */
-    private hashContent(content: string): string {
-        let hash = 0;
-        for (let i = 0; i < content.length; i++) {
-            const char = content.charCodeAt(i);
-            hash = ((hash << 5) - hash) + char;
-            hash = hash & hash; // Convert to 32-bit integer
-        }
-        return hash.toString();
     }
 
     /**

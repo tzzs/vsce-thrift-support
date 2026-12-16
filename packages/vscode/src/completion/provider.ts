@@ -1,178 +1,147 @@
 import * as vscode from 'vscode';
-import {ThriftParser} from '@tanzz/thrift-core';
-import {nodes} from '@tanzz/thrift-core';
-import {ErrorHandler} from '@tanzz/thrift-core';
+import {ErrorHandler, nodes, ThriftParser} from '@tanzz/thrift-core';
 import {CoreDependencies} from '../utils/dependencies';
 import {
     addEnumValueCompletions,
     addAnnotationCompletions,
-    addTypeCompletions,
+    buildTypeCompletions,
+    collectWorkspaceTypes,
     COMMON_METHODS,
     KEYWORDS,
     NAMESPACE_LANGUAGES,
-    provideIncludePathCompletions
+    provideIncludePathCompletions,
+    typeItem,
+    WorkspaceTypes
 } from './items';
 import {
-    collectTypesAndValues,
+    findAssignedEnum,
     findBlockNode,
-    isInEnumAssignmentContext,
+    isFieldNameContext,
+    isInAnnotationContext,
     isInMethodContext,
     looksLikeTypeContext
 } from './context';
 
-/**
- * ThriftCompletionProvider：提供 Thrift 语言代码补全。
- */
 export class ThriftCompletionProvider implements vscode.CompletionItemProvider {
-    // 错误处理器
-    private errorHandler: ErrorHandler;
+    private readonly errorHandler: ErrorHandler;
     private readonly workspaceIndex: CoreDependencies['workspaceIndex'] | undefined;
+    private workspaceTypes?: {version: number; uri: string; types: WorkspaceTypes};
 
     constructor(deps?: Partial<CoreDependencies>) {
         this.errorHandler = deps?.errorHandler ?? new ErrorHandler();
         this.workspaceIndex = deps?.workspaceIndex;
     }
 
-    /**
-     * 根据上下文返回补全项列表。
-     * @param document 当前文档
-     * @param position 光标位置
-     * @param token 取消令牌
-     * @param _context 补全上下文
-     * @returns 补全项列表或 List
-     */
     public async provideCompletionItems(
         document: vscode.TextDocument,
         position: vscode.Position,
         token: vscode.CancellationToken,
-        context: vscode.CompletionContext
-    ): Promise<vscode.CompletionItem[] | vscode.CompletionList> {
-        void context;
-        const thriftDoc = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
+        _context: vscode.CompletionContext
+    ): Promise<vscode.CompletionItem[]> {
         if (token.isCancellationRequested) {
             return [];
         }
-        const completions: vscode.CompletionItem[] = [];
+        const beforeCursor = document.lineAt(position.line).text.substring(0, position.character);
 
-        // Determine context using AST
-        const line = document.lineAt(position.line).text;
-        const beforeCursor = line.substring(0, position.character);
-
-        // 1. Include paths
-        if (/^\s*include\s+["']?[^"']*$/.test(line)) {
-            // Check if we are inside quotes
-            const quoteMatch = beforeCursor.match(/include\s+(["'])/);
-            if (quoteMatch) {
-                // Call item helper (note: prefix arg not really used in original implementation logic but passed for potential filtering)
-                const items = await provideIncludePathCompletions(document, this.errorHandler);
-                return items;
-            }
+        // These contexts need only the current line, even when the document just changed.
+        if (/^\s*(?:\/\/|#)/.test(beforeCursor) || isFieldNameContext(beforeCursor)) {
+            return [];
         }
-
-        // 2. Namespace languages
-        if (/^\s*namespace\s+\w*$/.test(line)) {
-            NAMESPACE_LANGUAGES.forEach((keyword) => {
+        if (/^\s*include\s+["'][^"']*$/.test(beforeCursor)) {
+            return provideIncludePathCompletions(document, this.errorHandler, token);
+        }
+        if (/^\s*namespace\s+[\w.]*$/.test(beforeCursor)) {
+            return NAMESPACE_LANGUAGES.map(keyword => {
                 const item = new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword);
                 item.detail = 'Namespace language';
-                completions.push(item);
+                return item;
             });
-            return completions;
         }
 
-        // Collect available types and values from AST
-        const {types, values} = collectTypesAndValues(thriftDoc);
-        const workspaceTypes = this.collectWorkspaceTypeNames();
-        const allTypes = Array.from(new Set([...types, ...workspaceTypes]));
-
+        const completions: vscode.CompletionItem[] = [];
         if (isInAnnotationContext(beforeCursor)) {
             addAnnotationCompletions(completions, /=[^,)]*$/.test(beforeCursor));
             return completions;
         }
 
-        // 3. Inside a block (struct, enum, service)
-        const blockNode = findBlockNode(thriftDoc, position.line);
-
-        if (blockNode) {
-            if (blockNode.type === nodes.ThriftNodeType.Enum) {
-                // Inside Enum
-            } else if (nodes.isServiceNode(blockNode) || nodes.isInteractionNode(blockNode)) {
-                // Inside Service or Interaction: expecting methods or performs
-                if (isInMethodContext(line, position.character)) {
-                    COMMON_METHODS.forEach((method) => {
-                        const item = new vscode.CompletionItem(
-                            method,
-                            vscode.CompletionItemKind.Method
-                        );
-                        completions.push(item);
-                    });
-
-                    // Also types for return type
-                    addTypeCompletions(completions, allTypes);
+        const doc = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
+        const block = findBlockNode(doc, position.line);
+        let suggestTypes = looksLikeTypeContext(beforeCursor);
+        if (!block) {
+            for (const keyword of KEYWORDS) {
+                completions.push(new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword));
+            }
+        } else if (nodes.isServiceNode(block) || nodes.isInteractionNode(block)) {
+            if (isInMethodContext(beforeCursor)) {
+                for (const method of COMMON_METHODS) {
+                    completions.push(new vscode.CompletionItem(method, vscode.CompletionItemKind.Method));
                 }
-                // In Service, also suggest 'performs' keyword
-                if (nodes.isServiceNode(blockNode) && /^\s*\w*$/.test(beforeCursor)) {
-                    completions.push(new vscode.CompletionItem('performs', vscode.CompletionItemKind.Keyword));
-                }
-            } else {
-                // Struct/Union/Exception contexts
+                suggestTypes = true;
+            }
+            if (nodes.isServiceNode(block) && /^\s*\w*$/.test(beforeCursor)) {
+                completions.push(new vscode.CompletionItem('performs', vscode.CompletionItemKind.Keyword));
+            }
+        } else if (nodes.isStructNode(block) && /^\s*\d+\s*:\s*\w+$/.test(beforeCursor)) {
+            for (const keyword of ['required', 'optional']) {
+                completions.push(new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword));
+            }
+        }
 
-                // Heuristic: check if we match "ID :"
-                if (
-                    /^\s*\d+\s*:\s*$/.test(beforeCursor) ||
-                    /^\s*\d+\s*:\s*(required|optional)\s+$/.test(beforeCursor)
-                ) {
-                    addTypeCompletions(completions, allTypes);
-                }
-
-                // If we are typing 'required'/'optional'
-                if (/^\s*\d+\s*:\s*\w*$/.test(beforeCursor) && !beforeCursor.trim().endsWith(':')) {
-                    if (!nodes.isServiceNode(blockNode)) {
-                        ['required', 'optional'].forEach((k) => {
-                            completions.push(
-                                new vscode.CompletionItem(k, vscode.CompletionItemKind.Keyword)
-                            );
-                        });
+        // A field can match several heuristics. Build the list once, only if a type is expected.
+        if (suggestTypes) {
+            const qualified = /(?:^|[^\w.])((?:\w+\.)+)\w*$/.exec(beforeCursor);
+            if (!qualified) {
+                return buildTypeCompletions(completions, doc, this.getWorkspaceTypes(document.uri));
+            }
+            // Keep the qualifier in the buffer. Never put a position-specific range on a cached item.
+            const range = new vscode.Range(position.line, beforeCursor.lastIndexOf('.') + 1, position.line, position.character);
+            const matches: vscode.CompletionItem[] = [];
+            // A file alias is valid without a namespace declaration. Prefer
+            // the actual include over unrelated workspace namespace matches.
+            if (this.workspaceIndex) {
+                const alias = qualified[1].slice(0, -1);
+                for (const {symbol} of this.workspaceIndex.includedTypes(document.uri, doc, alias)) {
+                    if (symbol.kind !== nodes.ThriftNodeType.Service) {
+                        const item = typeItem(symbol.name, symbol.kind, `${alias}.thrift`);
+                        item.range = range;
+                        matches.push(item);
                     }
-                    addTypeCompletions(completions, allTypes);
+                }
+                if (matches.length > 0) {
+                    return matches;
                 }
             }
-        } else {
-            // Top level: suggest keywords
-            KEYWORDS.forEach((k) => {
-                completions.push(new vscode.CompletionItem(k, vscode.CompletionItemKind.Keyword));
-            });
+            const items = buildTypeCompletions(completions, doc, this.getWorkspaceTypes(document.uri));
+            for (const item of items) {
+                if (typeof item.label === 'string' && item.label.startsWith(qualified[1])) {
+                    const match = new vscode.CompletionItem(item.label.slice(qualified[1].length), item.kind);
+                    match.detail = item.detail;
+                    match.range = range;
+                    matches.push(match);
+                }
+            }
+            return matches;
         }
-
-        // General type completion if it looks like a type context
-        if (looksLikeTypeContext(line, position.character)) {
-            addTypeCompletions(completions, allTypes);
+        const assignedEnum = findAssignedEnum(beforeCursor, doc);
+        if (assignedEnum) {
+            addEnumValueCompletions(completions, assignedEnum, doc, beforeCursor, position.line);
         }
-
-        // Check for enum value assignment context
-        if (isInEnumAssignmentContext(line, position.character, thriftDoc)) {
-            addEnumValueCompletions(completions, values);
-        }
-
         return completions;
     }
 
-    private collectWorkspaceTypeNames(): string[] {
-        if (this.workspaceIndex === undefined) {
-            return [];
+    private getWorkspaceTypes(documentUri: vscode.Uri): WorkspaceTypes | undefined {
+        if (!this.workspaceIndex) {
+            return undefined;
         }
-        const names: string[] = [];
-        for (const symbol of this.workspaceIndex.getAllSymbols()) {
-            names.push(symbol.name);
-            if (symbol.namespace !== undefined && symbol.namespace !== '') {
-                names.push(`${symbol.namespace}.${symbol.name}`);
-            }
+        const uri = documentUri.toString();
+        const version = this.workspaceIndex.symbolVersion;
+        const cached = this.workspaceTypes;
+        if (version !== undefined && cached?.version === version && cached.uri === uri) {
+            return cached.types;
         }
-        return names;
+        // Never cache the active file's disk symbols. Its unsaved types come from the live AST.
+        const types = collectWorkspaceTypes(this.workspaceIndex.getAllSymbols(), uri);
+        this.workspaceTypes = {version, uri, types};
+        return types;
     }
-}
-
-function isInAnnotationContext(beforeCursor: string): boolean {
-    const openIndex = beforeCursor.lastIndexOf('(');
-    const closeIndex = beforeCursor.lastIndexOf(')');
-    return openIndex > closeIndex;
 }

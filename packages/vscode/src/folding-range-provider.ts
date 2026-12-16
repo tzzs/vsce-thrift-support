@@ -10,6 +10,7 @@ import {CoreDependencies} from './utils/dependencies';
  */
 
 export class ThriftFoldingRangeProvider implements vscode.FoldingRangeProvider {
+    private readonly results = new WeakMap<vscode.TextDocument, {version: number; ranges: vscode.FoldingRange[]}>();
     private errorHandler: ErrorHandler;
 
     constructor(deps?: Partial<CoreDependencies>) {
@@ -25,6 +26,13 @@ export class ThriftFoldingRangeProvider implements vscode.FoldingRangeProvider {
         token: vscode.CancellationToken
     ): vscode.ProviderResult<vscode.FoldingRange[]> {
         try {
+            if (token.isCancellationRequested) {
+                return [];
+            }
+            const cached = this.results.get(document);
+            if (cached && cached.version === document.version) {
+                return cached.ranges;
+            }
             const ranges: vscode.FoldingRange[] = [];
             const text = document.getText();
             const lines = text.split('\n');
@@ -33,7 +41,7 @@ export class ThriftFoldingRangeProvider implements vscode.FoldingRangeProvider {
                 return ranges;
             }
 
-            const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
+            const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, text, document.version);
             for (const node of ast.body) {
                 if (token.isCancellationRequested) {
                     return ranges;
@@ -56,6 +64,9 @@ export class ThriftFoldingRangeProvider implements vscode.FoldingRangeProvider {
             ranges.push(...this.collectParenthesisRanges(codeLines, token));
             ranges.push(...this.collectBracketRanges(codeLines, token));
 
+            if (typeof document.version === 'number' && !token.isCancellationRequested) {
+                this.results.set(document, {version: document.version, ranges});
+            }
             return ranges;
         } catch (error) {
             this.errorHandler.handleError(error, {
@@ -170,10 +181,7 @@ export class ThriftFoldingRangeProvider implements vscode.FoldingRangeProvider {
                 }
             }
 
-            const hasOpeningBrace = trimmed.includes('{');
-            const hasClosingBrace = trimmed.includes('}');
-            const isTypeDefinition = this.isTypeBlock(lines, i);
-            if (hasOpeningBrace && !hasClosingBrace && !isTypeDefinition) {
+            if (trimmed.includes('{') && !trimmed.includes('}') && !this.isTypeBlock(lines, i)) {
                 const mapEnd = this.findMatchingBracket(lines, i, '{', '}');
                 if (mapEnd > i) {
                     ranges.push(new vscode.FoldingRange(i, mapEnd));

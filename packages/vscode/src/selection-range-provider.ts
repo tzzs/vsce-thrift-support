@@ -27,13 +27,21 @@ export class ThriftSelectionRangeProvider implements vscode.SelectionRangeProvid
     ): vscode.ProviderResult<vscode.SelectionRange[]> {
         const result: vscode.SelectionRange[] = [];
 
+        let ast: nodes.ThriftDocument | undefined;
         for (const position of positions) {
             if (token.isCancellationRequested) {
                 break;
             }
 
             try {
-                const selectionRange = this.getSelectionRanges(document, position);
+                if (!ast) {
+                    const text = document.getText();
+                    if (text.trim() === '') {
+                        return [];
+                    }
+                    ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, text, document.version);
+                }
+                const selectionRange = this.getSelectionRanges(document, position, ast);
                 if (selectionRange) {
                     result.push(selectionRange);
                 }
@@ -50,12 +58,11 @@ export class ThriftSelectionRangeProvider implements vscode.SelectionRangeProvid
         return result;
     }
 
-    private getSelectionRanges(document: vscode.TextDocument, position: vscode.Position): vscode.SelectionRange | undefined {
-        if (document.getText().trim() === '') {
-            return undefined;
-        }
-
-        const ast = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
+    private getSelectionRanges(
+        document: vscode.TextDocument,
+        position: vscode.Position,
+        ast: nodes.ThriftDocument
+    ): vscode.SelectionRange | undefined {
         const smallest = findSmallestNodeAtPosition(ast, position);
         const ranges: vscode.Range[] = [];
         const preferredRange = this.selectPreferredRange(document, smallest, position);

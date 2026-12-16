@@ -169,7 +169,7 @@ rangeFormat 请求
 
 `SemanticTokensProvider` 基于 AST 生成 VS Code Semantic Tokens，覆盖 struct/union/exception、enum/member、service/interaction、method、field、typedef、const、namespace 与类型引用。
 
-当前实现是 `DocumentSemanticTokensProvider` 的整文档生成路径，不实现 `provideDocumentSemanticTokensEdits`。这样可以复用 AST 缓存并保持逻辑简单；如果后续性能基准显示语义令牌成为瓶颈，再引入基于 document version 与 dirty range 的增量 token edits。
+`DocumentSemanticTokensProvider` 使用数字令牌类型和修饰位掩码生成整份结果。语义令牌和折叠范围按活动文档对象和版本复用最近一次完整结果，文档关闭后可被回收。编辑后重新计算，取消的结果不写入缓存。
 
 ### Type Hierarchy
 
@@ -184,6 +184,10 @@ rangeFormat 请求
 ### WorkspaceIndex
 
 生产路径会创建共享 `WorkspaceIndex` 并注入 providers。Definition、references、completion、code actions、call hierarchy、type hierarchy 与 diagnostics include resolution 都可以复用该索引，避免各自重复扫描工作区和读取 include 文件。Provider-local cache 应仅保留 provider-specific projection，不再负责源文件发现。
+
+`indexing/editor-index.ts` 在工作区解析时提取按类型分组的引用范围、服务父类和方法位置。索引不持有 AST 节点。CodeLens 和行内提示用当前缓冲区覆盖同一 URI 的磁盘数据，其他文件复用索引。重写提示仅在可见范围含继承方法时查询跨文件信息。
+
+文件写入时按 URI 删除旧符号并重新索引单个文件。并发读取共用同一请求，失效后较早的请求不能覆盖新结果。索引版本变化会使补全和引用查询缓存失效，编辑器收到通知后刷新 CodeLens 和行内提示。
 
 ---
 

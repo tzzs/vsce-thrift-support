@@ -7,6 +7,7 @@ import {createLocation} from '../utils/vscode-utils';
 
 interface ReferenceSearchDeps {
     errorHandler: ErrorHandler;
+    ast?: nodes.ThriftDocument;
 }
 
 /**
@@ -33,7 +34,7 @@ export function findReferencesInDocument(
     }
 
     const references: vscode.Location[] = [];
-    const ast = deps.errorHandler.wrapSync(() => {
+    const ast = deps.ast ?? deps.errorHandler.wrapSync(() => {
         const parser = new ThriftParser(text);
         return parser.parse();
     }, {
