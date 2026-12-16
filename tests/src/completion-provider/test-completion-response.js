@@ -8,8 +8,10 @@ const otherUri = vscode.Uri.file('/workspace/shared.thrift');
 const token = {isCancellationRequested: false};
 
 function complete(provider, text, uri = liveUri, version = 1) {
-    const lines = text.replace('|', '').split('\n');
-    const prefix = text.slice(0, text.indexOf('|')).split('\n');
+    const parts = text.split('|');
+    assert.equal(parts.length, 2, 'fixture requires one cursor marker');
+    const lines = parts.join('').split('\n');
+    const prefix = parts[0].split('\n');
     const position = new vscode.Position(prefix.length - 1, prefix.at(-1).length);
     return provider.provideCompletionItems({
         uri, version,
