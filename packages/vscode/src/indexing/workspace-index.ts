@@ -3,12 +3,13 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import {collectTopLevelTypes, config, isThriftInclude, nodes, resolveIncludeFromBases, safeResolveIncludePath, ThriftParser} from '@tanzz/thrift-core';
 import {createLocation, toVscodeRange} from '../utils/vscode-utils';
+import {EditorFile, indexEditorFile} from './editor-index';
 import {IndexedThriftSymbol, SymbolIndex} from './symbol-index';
 
 export interface WorkspaceIndexDeps {
     findFiles?: () => Thenable<vscode.Uri[]> | Promise<vscode.Uri[]>;
     readFile?: (uri: vscode.Uri) => Thenable<string> | Promise<string>;
-    createWatcher?: (invalidate: (uri?: vscode.Uri) => void) => vscode.Disposable;
+    createWatcher?: (invalidate: (uri?: vscode.Uri) => void, update: (uri: vscode.Uri) => void) => vscode.Disposable;
     workspaceFolders?: vscode.Uri[];
     isTrusted?: () => boolean;
     /** 判定候选 include 路径是否存在的同步检查（测试可注入，默认查真实文件系统） */
@@ -32,6 +33,7 @@ interface IndexedFile {
     includes: IndexedInclude[];
     namespaces: Set<string>;
     symbols: IndexedThriftSymbol[];
+    editor: EditorFile;
 }
 
 export class WorkspaceIndex implements vscode.Disposable {
@@ -44,28 +46,112 @@ export class WorkspaceIndex implements vscode.Disposable {
     /** 本次刷新已知的工作区文件路径，用于免 stat 解析相对 include。 */
     private knownPaths: Set<string> | undefined;
 
-    constructor(private readonly deps: WorkspaceIndexDeps = {}) {
-        if (deps.createWatcher) {
-            this.disposables.push(deps.createWatcher((uri?: vscode.Uri) => this.invalidate(uri)));
-        }
+    private readonly changes = new vscode.EventEmitter<void>();
+    public readonly onDidChange = this.changes.event;
+    private readonly reads = new Map<string, Promise<string>>();
+    private refreshing?: Set<string>;
+    private revision = 0;
+
+    public get symbolVersion(): number {
+        return this.revision;
     }
 
-    public async refresh(): Promise<void> {
-        this.symbols.clear();
-        this.files.clear();
-        this.knownPaths = undefined;
+    /** Overlay the unsaved active file without mutating the disk index. */
+    public *editorFiles(current: EditorFile): Iterable<EditorFile> {
+        yield current;
         if (!this.isWorkspaceTrusted()) {
             return;
         }
-        const files = await this.findFiles();
-        this.knownPaths = new Set(files.map(uri => path.normalize(uri.fsPath)));
-        // Overlap file reads; indexFile parses synchronously on the main thread.
-        for (let i = 0; i < files.length; i += WorkspaceIndex.INDEX_BATCH_SIZE) {
-            const batch = files.slice(i, i + WorkspaceIndex.INDEX_BATCH_SIZE);
-            const texts = await Promise.all(batch.map(uri => this.readFile(uri)));
-            // Index in discovery order so duplicate-name results stay deterministic.
-            for (let j = 0; j < batch.length; j += 1) {
-                this.indexText(batch[j], texts[j]);
+        const key = current.uri.toString();
+        for (const [uri, file] of this.files) {
+            if (key !== uri) {
+                yield file.editor;
+            }
+        }
+    }
+
+    /** Use the resolved include path, even when two directories contain the same basename. */
+    public *includedTypes(uri: vscode.Uri, ast: nodes.ThriftDocument, qualifier?: string): Iterable<{
+        alias: string;
+        symbol: IndexedThriftSymbol;
+    }> {
+        if (!this.isWorkspaceTrusted()) {
+            return;
+        }
+        for (const node of ast.body) {
+            if (!isThriftInclude(node)) {
+                continue;
+            }
+            const alias = path.basename(node.path, '.thrift');
+            if (qualifier !== undefined && qualifier !== alias) {
+                continue;
+            }
+            const target = this.resolveIncludeUri(uri, node.path);
+            const file = target && this.files.get(target.toString());
+            if (file) {
+                for (const symbol of file.symbols) {
+                    if (symbol.kind !== nodes.ThriftNodeType.Const) {
+                        yield {alias, symbol};
+                    }
+                }
+            }
+        }
+    }
+
+    constructor(private readonly deps: WorkspaceIndexDeps = {}) {
+        if (deps.createWatcher) {
+            this.disposables.push(deps.createWatcher(
+                uri => {
+                    this.invalidate(uri);
+                    this.changes.fire();
+                },
+                uri => this.updateFile(uri)
+            ));
+        }
+    }
+
+    private updateFile(uri: vscode.Uri): void {
+        const existing = this.files.has(uri.toString());
+        this.invalidate(uri);
+        if (!this.isWorkspaceTrusted() || uri.fsPath.split(path.sep).includes('node_modules') ||
+            (!existing && this.files.size + this.reads.size >= config.search.workspaceFileLimit)) {
+            return;
+        }
+        // Saves replace a single projection. A file can disappear between the
+        // change notification and the read, in which case it remains removed.
+        void this.getText(uri).catch(() => undefined).finally(() => this.changes.fire());
+    }
+
+    public async refresh(): Promise<void> {
+        this.invalidate();
+        if (!this.isWorkspaceTrusted()) {
+            return;
+        }
+        const changed = new Set<string>();
+        this.refreshing = changed;
+        try {
+            const files = await this.findFiles();
+            if (this.refreshing !== changed) {
+                return;
+            }
+            this.knownPaths = new Set(files.filter(uri => !changed.has(uri.toString())).map(uri => path.normalize(uri.fsPath)));
+            for (let i = 0; i < files.length; i += WorkspaceIndex.INDEX_BATCH_SIZE) {
+                const batch = files.slice(i, i + WorkspaceIndex.INDEX_BATCH_SIZE);
+                const texts = await Promise.allSettled(batch.map(uri => this.readFile(uri)));
+                if (this.refreshing !== changed) {
+                    return;
+                }
+                // Preserve discovery order. Watcher updates win over slower initial reads.
+                for (const [j, result] of texts.entries()) {
+                    if (result.status === 'fulfilled' && !changed.has(batch[j].toString())) {
+                        this.indexText(batch[j], result.value);
+                    }
+                }
+            }
+            this.changes.fire();
+        } finally {
+            if (this.refreshing === changed) {
+                this.refreshing = undefined;
             }
         }
     }
@@ -95,8 +181,25 @@ export class WorkspaceIndex implements vscode.Disposable {
         if (cached !== undefined) {
             return cached.text;
         }
-        const indexed = await this.indexFile(uri);
-        return indexed.text;
+        const pending = this.reads.get(key);
+        if (pending) {
+            return pending;
+        }
+        // Coalesce concurrent include reads. Invalidation removes the promise,
+        // so an old read cannot repopulate a deleted or newer file.
+        const read = this.readFile(uri).then(text => {
+            if (this.reads.get(key) !== read || !this.isWorkspaceTrusted()) {
+                throw new Error('Workspace file changed during read');
+            }
+            this.indexText(uri, text);
+            return text;
+        }).finally(() => {
+            if (this.reads.get(key) === read) {
+                this.reads.delete(key);
+            }
+        });
+        this.reads.set(key, read);
+        return read;
     }
 
     public getIncludedUris(uri: vscode.Uri): vscode.Uri[] {
@@ -169,14 +272,20 @@ export class WorkspaceIndex implements vscode.Disposable {
 
     public invalidate(uri?: vscode.Uri): void {
         if (uri === undefined) {
+            this.refreshing = undefined;
+            this.reads.clear();
             this.files.clear();
             this.symbols.clear();
+            this.revision++;
             this.knownPaths = undefined;
             return;
         }
         const key = uri.toString();
+        this.refreshing?.add(key);
+        this.reads.delete(key);
         const removed = this.files.delete(key);
         if (removed) {
+            this.revision++;
             // Drop only this file's contributions. Re-parsing every indexed file
             // on each save turned one edit into an O(workspace) operation.
             this.symbols.removeByUri(key);
@@ -205,8 +314,8 @@ export class WorkspaceIndex implements vscode.Disposable {
             disposable.dispose();
         }
         this.disposables.length = 0;
-        this.files.clear();
-        this.symbols.clear();
+        this.changes.dispose();
+        this.invalidate();
     }
 
     private async findFiles(): Promise<vscode.Uri[]> {
@@ -228,16 +337,8 @@ export class WorkspaceIndex implements vscode.Disposable {
         return new TextDecoder('utf-8').decode(content);
     }
 
-    private async indexFile(uri: vscode.Uri): Promise<IndexedFile> {
-        const text = await this.readFile(uri);
-        return this.indexText(uri, text);
-    }
-
     private indexText(uri: vscode.Uri, text: string): IndexedFile {
         const key = uri.toString();
-        if (this.files.has(key)) {
-            this.symbols.removeByUri(key);
-        }
         // Indexing does not need the content-hash cache: hashing every file on
         // activation is pure overhead and the AST is only used for extraction.
         const ast = new ThriftParser(text).parse();
@@ -249,22 +350,29 @@ export class WorkspaceIndex implements vscode.Disposable {
             }
             const symbol = this.toIndexedSymbol(uri, node, namespaces);
             symbols.push(symbol);
-            this.symbols.add(symbol);
         }
         const indexedFile: IndexedFile = {
             uri,
             text,
             includes: this.collectIncludes(uri, ast, text),
             namespaces,
-            symbols
+            symbols,
+            editor: indexEditorFile(uri, ast)
         };
-        this.files.set(uri.toString(), indexedFile);
+        if (this.files.has(key)) {
+            this.symbols.removeByUri(key);
+        }
+        for (const symbol of symbols) {
+            this.symbols.add(symbol);
+        }
+        this.files.set(key, indexedFile);
+        this.revision++;
         return indexedFile;
     }
 
     private collectIncludes(uri: vscode.Uri, ast: nodes.ThriftDocument, text: string): IndexedInclude[] {
         const includes: IndexedInclude[] = [];
-        const lines = text.split(/\r?\n/);
+        let lines: string[] | undefined;
         for (const node of ast.body) {
             if (!isThriftInclude(node)) {
                 continue;
@@ -273,6 +381,7 @@ export class WorkspaceIndex implements vscode.Disposable {
             if (includeUri === undefined) {
                 continue;
             }
+            lines ??= text.split(/\r?\n/);
             includes.push({
                 path: node.path,
                 uri: includeUri,

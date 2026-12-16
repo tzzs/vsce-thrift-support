@@ -1,5 +1,6 @@
 require('../../require-hook');
 const assert = require('assert');
+const {WorkspaceIndex} = require('../../../out/indexing/workspace-index');
 const vscode = require('vscode');
 const {ThriftCodeLensProvider} = require('../../../out/codelens-provider.js');
 
@@ -15,18 +16,14 @@ function createDoc(text, fsPath = '/workspace/main.thrift') {
     };
 }
 
-function createWorkspaceIndex(files) {
-    const docs = files.map(file => createDoc(file.text, file.path));
-    return {
-        getAllFiles: () => docs.map(doc => doc.uri),
-        getText: async (uri) => {
-            const doc = docs.find(candidate => candidate.uri.toString() === uri.toString());
-            if (!doc) {
-                throw new Error(`missing doc ${uri.toString()}`);
-            }
-            return doc.getText();
-        }
-    };
+async function createWorkspaceIndex(files) {
+    const index = new WorkspaceIndex({
+        findFiles: async () => files.map(file => vscode.Uri.file(file.path)),
+        readFile: async uri => files.find(file => file.path === uri.fsPath).text,
+        workspaceFolders: [vscode.Uri.file('/workspace')]
+    });
+    await index.refresh();
+    return index;
 }
 
 describe('codelens provider', () => {
@@ -40,7 +37,7 @@ describe('codelens provider', () => {
             '}'
         ].join('\n');
         const doc = createDoc(text);
-        const provider = new ThriftCodeLensProvider({workspaceIndex: createWorkspaceIndex([{path: '/workspace/main.thrift', text}])});
+        const provider = new ThriftCodeLensProvider({workspaceIndex: await createWorkspaceIndex([{path: '/workspace/main.thrift', text}])});
 
         const lenses = await provider.provideCodeLenses(doc, {isCancellationRequested: false});
         const titles = lenses.map(lens => lens.command.title);
@@ -65,7 +62,7 @@ describe('codelens provider', () => {
             }
         ];
         const doc = createDoc(files[0].text, files[0].path);
-        const provider = new ThriftCodeLensProvider({workspaceIndex: createWorkspaceIndex(files)});
+        const provider = new ThriftCodeLensProvider({workspaceIndex: await createWorkspaceIndex(files)});
 
         const lenses = await provider.provideCodeLenses(doc, {isCancellationRequested: false});
         const overrideLens = lenses.find(lens => lens.command.title === '2 overrides');

@@ -3,6 +3,7 @@ import {config} from '@tanzz/thrift-core';
 
 export interface SchedulerOptions {
     immediate?: boolean;
+    dependenciesChanged?: boolean;
     throttleState?: {lastAnalysis?: number; isAnalyzing: boolean; version: number};
 }
 
@@ -49,7 +50,7 @@ export class AnalysisScheduler {
     public schedule(
         doc: vscode.TextDocument,
         options: SchedulerOptions,
-        runTask: () => void,
+        runTask: () => Promise<void> | void,
         onScheduled: (timeout: NodeJS.Timeout) => void
     ): boolean {
         const key = this.getDocumentKey(doc);
@@ -57,30 +58,24 @@ export class AnalysisScheduler {
         const {immediate, throttleState} = options;
 
         const existingTimeout = this.analysisQueue.get(key);
-        if (existingTimeout) {
-            clearTimeout(existingTimeout);
-        }
-
-        const now = Date.now();
-        const lastGap = throttleState?.lastAnalysis !== undefined ? now - throttleState.lastAnalysis : Number.POSITIVE_INFINITY;
-        const throttleDelay = lastGap < this.MIN_ANALYSIS_INTERVAL ? this.MIN_ANALYSIS_INTERVAL - lastGap : 0;
-
-        const shouldSkipSameVersion = !!(throttleState && throttleState.version === doc.version && throttleDelay === 0);
-
-        if (throttleState?.isAnalyzing === true || this.processingDocuments.has(key)) {
-            if (shouldSkipSameVersion) {
-                return false;
-            }
-            this.pendingReschedules.set(key, {doc, runTask});
-            return true;
-        }
-
-        if (shouldSkipSameVersion) {
+        // Repeated editor events must not cancel a pending analysis. Saving
+        // should promote a debounced edit, and dependencies may change while
+        // the importing document's own version stays the same.
+        if (throttleState !== undefined && throttleState.version === doc.version && options.dependenciesChanged !== true &&
+            !(immediate === true && existingTimeout !== undefined)) {
             return false;
         }
 
-        const baseDelay = immediate === true ? 0 : this.ANALYSIS_DELAY;
-        const delay = Math.max(baseDelay, throttleDelay);
+        if (this.processingDocuments.has(key)) {
+            this.pendingReschedules.set(key, {doc, runTask});
+            return true;
+        }
+        if (existingTimeout !== undefined) {
+            clearTimeout(existingTimeout);
+        }
+
+        const lastGap = throttleState?.lastAnalysis !== undefined ? Date.now() - throttleState.lastAnalysis : Number.POSITIVE_INFINITY;
+        const delay = immediate === true ? 0 : Math.max(this.ANALYSIS_DELAY, this.MIN_ANALYSIS_INTERVAL - lastGap);
 
         const timeout = setTimeout(() => {
             this.analysisQueue.delete(key);
@@ -180,5 +175,9 @@ export class AnalysisScheduler {
      */
     public getQueuedCount(): number {
         return this.analysisQueue.size + this.pendingReschedules.size + this.pendingAnalyses.size;
+    }
+
+    public hasPending(key: string): boolean {
+        return this.analysisQueue.has(key) || this.processingDocuments.has(key);
     }
 }

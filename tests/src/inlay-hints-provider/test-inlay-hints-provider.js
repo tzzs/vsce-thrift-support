@@ -1,5 +1,6 @@
 require('../../require-hook');
 const assert = require('assert');
+const {WorkspaceIndex} = require('../../../out/indexing/workspace-index');
 const vscode = require('vscode');
 const {ThriftInlayHintsProvider} = require('../../../out/inlay-hints-provider.js');
 
@@ -26,18 +27,14 @@ function withInlayConfig(values) {
     });
 }
 
-function createWorkspaceIndex(files) {
-    const docs = files.map(file => createDoc(file.text, file.path));
-    return {
-        getAllFiles: () => docs.map(doc => doc.uri),
-        getText: async (uri) => {
-            const doc = docs.find(candidate => candidate.uri.toString() === uri.toString());
-            if (!doc) {
-                throw new Error(`missing doc ${uri.toString()}`);
-            }
-            return doc.getText();
-        }
-    };
+async function createWorkspaceIndex(files) {
+    const index = new WorkspaceIndex({
+        findFiles: async () => files.map(file => vscode.Uri.file(file.path)),
+        readFile: async uri => files.find(file => file.path === uri.fsPath).text,
+        workspaceFolders: [vscode.Uri.file('/workspace')]
+    });
+    await index.refresh();
+    return index;
 }
 
 describe('inlay hints provider', () => {
@@ -98,7 +95,7 @@ describe('inlay hints provider', () => {
             }
         ];
         const doc = createDoc(files[1].text, files[1].path);
-        const provider = new ThriftInlayHintsProvider({workspaceIndex: createWorkspaceIndex(files)});
+        const provider = new ThriftInlayHintsProvider({workspaceIndex: await createWorkspaceIndex(files)});
 
         const hints = await provider.provideInlayHints(
             doc,
@@ -122,7 +119,7 @@ describe('inlay hints provider', () => {
             }
         ];
         const doc = createDoc(files[1].text, files[1].path);
-        const provider = new ThriftInlayHintsProvider({workspaceIndex: createWorkspaceIndex(files)});
+        const provider = new ThriftInlayHintsProvider({workspaceIndex: await createWorkspaceIndex(files)});
 
         const hints = await provider.provideInlayHints(
             doc,

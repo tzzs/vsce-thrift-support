@@ -22,9 +22,9 @@ export function createCoreDependencies(): CoreDependencies {
     const errorHandler = new ErrorHandler();
     const fileWatcher = new ThriftFileWatcher();
     const workspaceIndex = new WorkspaceIndex({
-        createWatcher: (invalidate) => fileWatcher.createWatcherWithEvents(config.filePatterns.thrift, {
-            onCreate: invalidate,
-            onChange: invalidate,
+        createWatcher: (invalidate, update) => fileWatcher.createWatcherWithEvents(config.filePatterns.thrift, {
+            onCreate: update,
+            onChange: update,
             onDelete: invalidate
         })
     });

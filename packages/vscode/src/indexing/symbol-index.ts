@@ -13,12 +13,14 @@ export interface IndexedThriftSymbol {
 export class SymbolIndex {
     private readonly byName = new Map<string, IndexedThriftSymbol[]>();
     private readonly byNamespaceAndName = new Map<string, IndexedThriftSymbol[]>();
-    private readonly allSymbols: IndexedThriftSymbol[] = [];
+    private readonly allSymbols = new Set<IndexedThriftSymbol>();
+    private readonly byUri = new Map<string, IndexedThriftSymbol[]>();
 
     public clear(): void {
         this.byName.clear();
         this.byNamespaceAndName.clear();
-        this.allSymbols.length = 0;
+        this.allSymbols.clear();
+        this.byUri.clear();
     }
 
     public add(symbol: IndexedThriftSymbol): void {
@@ -31,7 +33,11 @@ export class SymbolIndex {
             namespacedSymbols.push(symbol);
             this.byNamespaceAndName.set(namespacedKey, namespacedSymbols);
         }
-        this.allSymbols.push(symbol);
+        this.allSymbols.add(symbol);
+        const key = symbol.uri.toString();
+        const file = this.byUri.get(key) ?? [];
+        file.push(symbol);
+        this.byUri.set(key, file);
     }
 
     public findByName(name: string): IndexedThriftSymbol[] {
@@ -46,34 +52,28 @@ export class SymbolIndex {
         return [...this.allSymbols];
     }
 
-    /**
-     * 移除某个文件贡献的全部符号（文件失效/删除时使用）。
-     * 只遍历索引结构，不重新解析其他文件。
-     * @param uriString 文件的 URI 字符串
-     */
+    /** Only touch the name buckets contributed by the changed file. */
     public removeByUri(uriString: string): void {
-        const keep = (symbol: IndexedThriftSymbol) => symbol.uri.toString() !== uriString;
+        const file = this.byUri.get(uriString);
+        if (!file) {
+            return;
+        }
+        this.byUri.delete(uriString);
+        for (const symbol of file) {
+            this.allSymbols.delete(symbol);
+            this.removeFromBucket(this.byName, symbol.name, symbol);
+            if (symbol.namespace !== undefined && symbol.namespace !== '') {
+                this.removeFromBucket(this.byNamespaceAndName, this.makeNamespacedKey(symbol.name, symbol.namespace), symbol);
+            }
+        }
+    }
 
-        for (const [name, symbols] of this.byName) {
-            const remaining = symbols.filter(keep);
-            if (remaining.length === 0) {
-                this.byName.delete(name);
-            } else if (remaining.length !== symbols.length) {
-                this.byName.set(name, remaining);
-            }
-        }
-        for (const [key, symbols] of this.byNamespaceAndName) {
-            const remaining = symbols.filter(keep);
-            if (remaining.length === 0) {
-                this.byNamespaceAndName.delete(key);
-            } else if (remaining.length !== symbols.length) {
-                this.byNamespaceAndName.set(key, remaining);
-            }
-        }
-        for (let i = this.allSymbols.length - 1; i >= 0; i -= 1) {
-            if (!keep(this.allSymbols[i])) {
-                this.allSymbols.splice(i, 1);
-            }
+    private removeFromBucket(index: Map<string, IndexedThriftSymbol[]>, key: string, symbol: IndexedThriftSymbol): void {
+        const bucket = index.get(key);
+        if (bucket && bucket.length > 1) {
+            bucket.splice(bucket.indexOf(symbol), 1);
+        } else {
+            index.delete(key);
         }
     }
 

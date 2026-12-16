@@ -1,146 +1,115 @@
 import * as vscode from 'vscode';
-import {ThriftParser, nodes} from '@tanzz/thrift-core';
+import {nodes, Range} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
 import {toVscodeRange} from './utils/vscode-utils';
-import {buildServiceIndex, collectTransitiveChildren, extractTypeReferences} from './call-hierarchy-provider';
-
-interface WorkspaceAst {
-    uri: vscode.Uri;
-    ast: nodes.ThriftDocument;
-}
+import {activeEditorFile, IndexedService, parseEditorDocument} from './indexing/editor-index';
 
 export class ThriftCodeLensProvider implements vscode.CodeLensProvider {
+    public readonly onDidChangeCodeLenses?: vscode.Event<void>;
     private readonly workspaceIndex?: CoreDependencies['workspaceIndex'];
 
     constructor(deps?: Partial<CoreDependencies>) {
         this.workspaceIndex = deps?.workspaceIndex;
+        this.onDidChangeCodeLenses = this.workspaceIndex?.onDidChange;
     }
 
-    async provideCodeLenses(
-        document: vscode.TextDocument,
-        token: vscode.CancellationToken
-    ): Promise<vscode.CodeLens[]> {
-        if (token.isCancellationRequested) {
+    provideCodeLenses(document: vscode.TextDocument, token: vscode.CancellationToken): vscode.CodeLens[] {
+        const ast = token.isCancellationRequested ? undefined : parseEditorDocument(document);
+        if (!ast) {
             return [];
         }
-        const ast = this.parse(document.getText());
-        if (ast === undefined) {
+        const targets = ast.body.filter(isReferenceLensTarget);
+        if (!targets.length) {
             return [];
         }
 
-        const docs = await this.getWorkspaceDocuments(document);
-        if (token.isCancellationRequested) {
-            return [];
+        const active = activeEditorFile(document.uri, ast);
+        const references = new Map<string, vscode.Location[]>();
+        const children = new Map<string, IndexedService[]>();
+        for (const node of targets) {
+            if (node.name !== undefined && node.name !== '') {
+                references.set(node.name, []);
+            }
+        }
+        // Visit each file's compact index once, even for hundreds of lenses.
+        for (const file of this.workspaceIndex?.editorFiles(active) ?? [active]) {
+            if (token.isCancellationRequested) {
+                return [];
+            }
+            for (const [name, ranges] of file.references) {
+                const locations = references.get(name);
+                if (locations) {
+                    for (const range of ranges) {
+                        locations.push(new vscode.Location(file.uri, toVscodeRange(range)));
+                    }
+                }
+            }
+            if (active.services.length) {
+                for (const service of file.services) {
+                    if (service.parent !== undefined && service.parent !== '') {
+                        const siblings = children.get(service.parent) ?? [];
+                        siblings.push(service);
+                        children.set(service.parent, siblings);
+                    }
+                }
+            }
         }
 
         const lenses: vscode.CodeLens[] = [];
-        this.collectReferenceLenses(document, ast, docs, lenses, token);
-        this.collectOverrideLenses(document, ast, docs, lenses, token);
-        return token.isCancellationRequested ? [] : lenses;
-    }
-
-    private collectReferenceLenses(
-        document: vscode.TextDocument,
-        ast: nodes.ThriftDocument,
-        docs: WorkspaceAst[],
-        lenses: vscode.CodeLens[],
-        token: vscode.CancellationToken
-    ): void {
-        for (const node of ast.body) {
-            if (token.isCancellationRequested) {
-                return;
+        for (const node of targets) {
+            if (node.nameRange && node.name !== undefined && node.name !== '') {
+                const locations = references.get(node.name) ?? [];
+                lenses.push(createLens(document.uri, node.nameRange, formatReferenceTitle(locations.length), locations));
             }
-            if (!isReferenceLensTarget(node) || node.nameRange === undefined || node.name === undefined || node.name === '') {
-                continue;
-            }
-            const locations = collectReferenceLocations(docs, node.name);
-            lenses.push(new vscode.CodeLens(toVscodeRange(node.nameRange), {
-                title: formatReferenceTitle(locations.length),
-                command: 'editor.action.showReferences',
-                arguments: [
-                    document.uri,
-                    new vscode.Position(node.nameRange.start.line, node.nameRange.start.character),
-                    locations
-                ]
-            }));
         }
-    }
-
-    private collectOverrideLenses(
-        document: vscode.TextDocument,
-        ast: nodes.ThriftDocument,
-        docs: WorkspaceAst[],
-        lenses: vscode.CodeLens[],
-        token: vscode.CancellationToken
-    ): void {
-        const serviceIndex = buildServiceIndex(docs);
-        for (const node of ast.body) {
-            if (token.isCancellationRequested || node.type !== nodes.ThriftNodeType.Service) {
+        for (const service of active.services) {
+            if (token.isCancellationRequested) {
+                return [];
+            }
+            if (!children.has(service.name)) {
                 continue;
             }
-            const serviceName = node.name ?? '';
-            if (serviceName === '') {
-                continue;
-            }
-            const childServices = collectTransitiveChildren(serviceIndex, serviceName);
-            for (const fn of node.functions) {
-                if (token.isCancellationRequested || fn.nameRange === undefined) {
-                    return;
-                }
+            const descendants = collectDescendants(children, service.name);
+            for (const [name, range] of service.methods) {
                 const overrides: vscode.Location[] = [];
-                for (const child of childServices) {
-                    for (const method of child.methods) {
-                        if (method.methodName === fn.name) {
-                            overrides.push(new vscode.Location(
-                                method.uri,
-                                toVscodeRange(method.funcNode.nameRange ?? method.funcNode.range)
-                            ));
-                        }
+                for (const child of descendants) {
+                    const method = child.methods.get(name);
+                    if (method) {
+                        overrides.push(new vscode.Location(child.uri, toVscodeRange(method)));
                     }
                 }
-                if (overrides.length === 0) {
-                    continue;
+                if (overrides.length) {
+                    lenses.push(createLens(document.uri, range, formatOverrideTitle(overrides.length), overrides));
                 }
-                lenses.push(new vscode.CodeLens(toVscodeRange(fn.nameRange), {
-                    title: formatOverrideTitle(overrides.length),
-                    command: 'editor.action.showReferences',
-                    arguments: [
-                        document.uri,
-                        new vscode.Position(fn.nameRange.start.line, fn.nameRange.start.character),
-                        overrides
-                    ]
-                }));
+            }
+        }
+        return lenses;
+    }
+}
+
+function collectDescendants(children: Map<string, IndexedService[]>, name: string): IndexedService[] {
+    const descendants: IndexedService[] = [];
+    const seen = new Set([name]);
+    const queue = [name];
+    for (const parent of queue) {
+        for (const child of children.get(parent) ?? []) {
+            if (!seen.has(child.name)) {
+                seen.add(child.name);
+                descendants.push(child);
+                queue.push(child.name);
             }
         }
     }
+    return descendants;
+}
 
-    private async getWorkspaceDocuments(document: vscode.TextDocument): Promise<WorkspaceAst[]> {
-        const currentUri = uriKey(document.uri);
-        const docs: WorkspaceAst[] = [{uri: document.uri, ast: new ThriftParser(document.getText()).parse()}];
-        if (this.workspaceIndex === undefined) {
-            return docs;
-        }
-
-        for (const uri of this.workspaceIndex.getAllFiles()) {
-            if (uriKey(uri) === currentUri) {
-                continue;
-            }
-            try {
-                docs.push({uri, ast: new ThriftParser(await this.workspaceIndex.getText(uri)).parse()});
-            } catch {
-                // Skip stale or unreadable indexed files.
-            }
-        }
-        return docs;
-    }
-
-    private parse(text: string): nodes.ThriftDocument | undefined {
-        try {
-            return new ThriftParser(text).parse();
-        } catch {
-            return undefined;
-        }
-    }
+function createLens(uri: vscode.Uri, range: Range, title: string, locations: vscode.Location[]): vscode.CodeLens {
+    const anchor = toVscodeRange(range);
+    return new vscode.CodeLens(anchor, {
+        title,
+        command: 'editor.action.showReferences',
+        arguments: [uri, anchor.start, locations]
+    });
 }
 
 export function registerCodeLensProvider(
@@ -152,82 +121,6 @@ export function registerCodeLensProvider(
         vscode.languages.registerCodeLensProvider('thrift', provider)
     );
     return provider;
-}
-
-function collectReferenceLocations(docs: WorkspaceAst[], targetName: string): vscode.Location[] {
-    const locations: vscode.Location[] = [];
-    for (const doc of docs) {
-        for (const node of doc.ast.body) {
-            collectReferencesFromNode(doc.uri, node, targetName, locations);
-        }
-    }
-    return locations;
-}
-
-function collectReferencesFromNode(
-    uri: vscode.Uri,
-    node: nodes.ThriftNode,
-    targetName: string,
-    locations: vscode.Location[]
-): void {
-    switch (node.type) {
-        case nodes.ThriftNodeType.Const:
-            addTypeReference(uri, node.valueType, node.valueTypeRange, targetName, locations);
-            break;
-        case nodes.ThriftNodeType.Typedef:
-            addTypeReference(uri, node.aliasType, node.aliasTypeRange, targetName, locations);
-            break;
-        case nodes.ThriftNodeType.Struct:
-        case nodes.ThriftNodeType.Union:
-        case nodes.ThriftNodeType.Exception:
-            for (const field of node.fields) {
-                addTypeReference(uri, field.fieldType, field.typeRange, targetName, locations);
-            }
-            break;
-        case nodes.ThriftNodeType.Service:
-            if (node.extends === targetName && node.extendsRange !== undefined) {
-                locations.push(new vscode.Location(uri, toVscodeRange(node.extendsRange)));
-            }
-            for (const fn of node.functions) {
-                collectReferencesFromFunction(uri, fn, targetName, locations);
-            }
-            break;
-        case nodes.ThriftNodeType.Interaction:
-            for (const fn of node.functions) {
-                collectReferencesFromFunction(uri, fn, targetName, locations);
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-function collectReferencesFromFunction(
-    uri: vscode.Uri,
-    fn: nodes.ThriftFunction,
-    targetName: string,
-    locations: vscode.Location[]
-): void {
-    addTypeReference(uri, fn.returnType, fn.returnTypeRange, targetName, locations);
-    for (const arg of fn.arguments) {
-        addTypeReference(uri, arg.fieldType, arg.typeRange, targetName, locations);
-    }
-    for (const field of fn.throws) {
-        addTypeReference(uri, field.fieldType, field.typeRange, targetName, locations);
-    }
-}
-
-function addTypeReference(
-    uri: vscode.Uri,
-    typeText: string,
-    range: nodes.ThriftNode['nameRange'],
-    targetName: string,
-    locations: vscode.Location[]
-): void {
-    if (range === undefined || !extractTypeReferences(typeText).includes(targetName)) {
-        return;
-    }
-    locations.push(new vscode.Location(uri, toVscodeRange(range)));
 }
 
 function isReferenceLensTarget(node: nodes.ThriftNode): boolean {
@@ -246,8 +139,4 @@ function formatReferenceTitle(count: number): string {
 
 function formatOverrideTitle(count: number): string {
     return count === 1 ? '1 override' : `${count} overrides`;
-}
-
-function uriKey(uri: vscode.Uri): string {
-    return uri.toString();
 }

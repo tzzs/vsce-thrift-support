@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
-import {ThriftParser, nodes, ErrorHandler, config, parseContainerTypeInfo, CacheManager} from '@tanzz/thrift-core';
+import {ThriftParser, nodes, ErrorHandler, config, CacheManager} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
 import {ThriftFileWatcher} from './utils/file-watcher';
 import {toVscodeRange, positionInRange} from './utils/vscode-utils';
-import {PRIMITIVE_TYPES, CONTAINER_KEYWORDS} from './utils/thrift-constants';
+import {extractTypeReferences} from './indexing/editor-index';
+export {extractTypeReferences} from './indexing/editor-index';
 
 export interface ServiceMethodLocation {
     serviceName: string;
@@ -31,39 +32,6 @@ export function forEachServiceMethod(
                     uri
                 });
             }
-        }
-    }
-}
-
-export function extractTypeReferences(typeText: string): string[] {
-    if (!typeText) {
-        return [];
-    }
-    const result = new Set<string>();
-    const container = parseContainerTypeInfo(typeText);
-    const sourceTexts = container ? container.typeArgs : [typeText];
-    for (const arg of sourceTexts) {
-        scanIdentifiers(arg, result);
-    }
-    return Array.from(result);
-}
-
-function scanIdentifiers(text: string, out: Set<string>): void {
-    // Match dotted identifiers as a single unit so `shared.User` → 'User' (the type),
-    // not 'shared' + 'User'.
-    const matches = text.match(/[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*/g);
-    if (!matches) {
-        return;
-    }
-    for (const ident of matches) {
-        if (PRIMITIVE_TYPES.has(ident) || CONTAINER_KEYWORDS.has(ident)) {
-            continue;
-        }
-        const lastDot = ident.lastIndexOf('.');
-        if (lastDot >= 0) {
-            out.add(ident.slice(lastDot + 1));
-        } else {
-            out.add(ident);
         }
     }
 }

@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import {ThriftParser} from '@tanzz/thrift-core';
 import {nodes} from '@tanzz/thrift-core';
-import {ThriftFileWatcher} from './utils/file-watcher';
 import {CacheManager} from '@tanzz/thrift-core';
 import {config} from '@tanzz/thrift-core';
 import {ErrorHandler} from '@tanzz/thrift-core';
@@ -15,22 +14,15 @@ import {nodeTypeToSymbolKind} from './utils/symbol-utils';
 export class ThriftDocumentSymbolProvider implements vscode.DocumentSymbolProvider {
     private cacheManager: CacheManager;
     private errorHandler: ErrorHandler;
-    private fileWatcher: ThriftFileWatcher;
 
     constructor(deps?: Partial<CoreDependencies>) {
         this.cacheManager = deps?.cacheManager ?? new CacheManager();
         this.errorHandler = deps?.errorHandler ?? new ErrorHandler();
-        this.fileWatcher = deps?.fileWatcher ?? new ThriftFileWatcher();
 
         // 注册缓存配置
         this.cacheManager.registerCache('documentSymbols', {
             maxSize: config.cache.documentSymbols.maxSize,
             ttl: config.cache.documentSymbols.ttlMs
-        });
-
-        // 监听文件变化，清除缓存
-        this.fileWatcher.createWatcher(config.filePatterns.thrift, () => {
-            this.cacheManager.clear('documentSymbols');
         });
     }
 
@@ -53,18 +45,20 @@ export class ThriftDocumentSymbolProvider implements vscode.DocumentSymbolProvid
         token: vscode.CancellationToken
     ): vscode.ProviderResult<vscode.SymbolInformation[] | vscode.DocumentSymbol[]> {
         try {
-            void token;
+            if (token.isCancellationRequested) {
+                return [];
+            }
             const key = document.uri.toString();
-
-            // 从缓存管理器获取缓存
-            const cached = this.cacheManager.get<vscode.DocumentSymbol[]>('documentSymbols', key);
-            if (cached) {
-                return cached;
+            const cached = this.cacheManager.get<{
+                document: WeakRef<vscode.TextDocument>;
+                version: number;
+                symbols: vscode.DocumentSymbol[];
+            }>('documentSymbols', key);
+            if (cached && cached.version === document.version && cached.document.deref() === document) {
+                return cached.symbols;
             }
 
-            // 缓存无效，重新解析
-            const parser = new ThriftParser(document.getText());
-            const thriftDoc = parser.parse();
+            const thriftDoc = ThriftParser.parseWithCacheByVersion(document.uri.fsPath, document.getText(), document.version);
             const symbols: vscode.DocumentSymbol[] = [];
 
             for (const node of thriftDoc.body) {
@@ -75,7 +69,9 @@ export class ThriftDocumentSymbolProvider implements vscode.DocumentSymbolProvid
             }
 
             // 更新缓存
-            this.cacheManager.set('documentSymbols', key, symbols);
+            if (typeof document.version === 'number') {
+                this.cacheManager.set('documentSymbols', key, {document: new WeakRef(document), version: document.version, symbols});
+            }
 
             return symbols;
         } catch (error) {
@@ -95,64 +91,64 @@ export class ThriftDocumentSymbolProvider implements vscode.DocumentSymbolProvid
         const kind = nodeTypeToSymbolKind(node.type);
 
         const range = node.range;
-        const selectionRange = node.range;
+        const selectionRange = node.nameRange ?? range;
 
         switch (node.type) {
             case nodes.ThriftNodeType.Namespace: {
                 name = `namespace ${node.scope}`;
-                detail = `${name} ${node.namespace}`;
+                detail = node.namespace;
                 break;
             }
             case nodes.ThriftNodeType.Include: {
                 name = `include ${name}`;
-                detail = `include ${name}`;
                 break;
             }
             case nodes.ThriftNodeType.Const: {
-                detail = `const ${node.valueType} ${name}`;
+                detail = `const ${node.valueType}`;
                 break;
             }
             case nodes.ThriftNodeType.Typedef: {
-                detail = `typedef ${node.aliasType} ${name}`;
+                detail = `typedef ${node.aliasType}`;
                 break;
             }
             case nodes.ThriftNodeType.Struct: {
-                detail = `struct ${name}`;
+                detail = 'struct';
                 break;
             }
             case nodes.ThriftNodeType.Union: {
-                detail = `union ${name}`;
+                detail = 'union';
                 break;
             }
             case nodes.ThriftNodeType.Exception: {
-                detail = `exception ${name}`;
+                detail = 'exception';
                 break;
             }
             case nodes.ThriftNodeType.Enum: {
-                detail = `enum ${name}`;
+                detail = 'enum';
                 break;
             }
             case nodes.ThriftNodeType.Service: {
-                detail = `service ${name}${node.extends !== undefined ? ` extends ${node.extends}` : ''}`;
+                detail = `service${node.extends !== undefined ? ` extends ${node.extends}` : ''}`;
                 break;
             }
             case nodes.ThriftNodeType.Interaction: {
-                detail = `interaction ${name}`;
+                detail = 'interaction';
                 break;
             }
             case nodes.ThriftNodeType.EnumMember: {
-                detail = name;
                 if (node.initializer !== undefined) {
-                    detail += ` = ${node.initializer}`;
+                    detail = `= ${node.initializer}`;
                 }
                 break;
             }
             case nodes.ThriftNodeType.Field: {
-                detail = `${node.id}: ${node.requiredness ? node.requiredness + ' ' : ''}${node.fieldType} ${name}`;
+                const id = node.id === undefined ? '' : `${node.id}: `;
+                detail = `${id}${node.requiredness ? node.requiredness + ' ' : ''}${node.fieldType}`;
                 break;
             }
             case nodes.ThriftNodeType.Function: {
-                detail = `${node.oneway ? 'oneway ' : ''}${node.returnType} ${name}`;
+                const params = node.arguments.map(arg => arg.fieldType).join(', ');
+                detail = `(${params}) → ${node.oneway ? 'oneway ' : ''}${node.returnType}`;
                 break;
             }
             default:
@@ -208,32 +204,11 @@ export class ThriftDocumentSymbolProvider implements vscode.DocumentSymbolProvid
     }
 }
 
-/**
- * 注册 Thrift 文档符号提供者
- * @param context vscode 扩展上下文
- */
-/**
- * 注册 DocumentSymbolProvider 与缓存清理逻辑。
- */
 export function registerDocumentSymbolProvider(context: vscode.ExtensionContext, deps?: Partial<CoreDependencies>) {
     const provider = new ThriftDocumentSymbolProvider(deps);
-    const disposable = vscode.languages.registerDocumentSymbolProvider('thrift', provider);
-    context.subscriptions.push(disposable);
-
-    // Clear cache on in-memory edits to avoid stale symbols for dirty docs.
-    const changeDisposable = vscode.workspace.onDidChangeTextDocument((event) => {
-        if (event.document.languageId !== 'thrift') {
-            return;
-        }
-        provider.clearCache(event.document.uri);
-    });
-    context.subscriptions.push(changeDisposable);
-
-    // 添加文件监听器，当文件改变时清除缓存
-    const fileWatcher = deps?.fileWatcher ?? new ThriftFileWatcher();
-    const docSymbolFileWatcher = fileWatcher.createWatcher(config.filePatterns.thrift, () => {
-        // 清除所有缓存，因为文件变化可能影响符号解析
-        provider.clearCache();
-    });
-    context.subscriptions.push(docSymbolFileWatcher);
+    context.subscriptions.push(
+        vscode.languages.registerDocumentSymbolProvider('thrift', provider),
+        // VS Code starts a fresh version sequence when the same URI is reopened.
+        vscode.workspace.onDidCloseTextDocument(document => provider.clearCache(document.uri))
+    );
 }

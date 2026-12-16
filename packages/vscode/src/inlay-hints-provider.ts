@@ -1,179 +1,115 @@
 import * as vscode from 'vscode';
-import {ThriftParser, nodes} from '@tanzz/thrift-core';
+import {nodes} from '@tanzz/thrift-core';
 import {CoreDependencies} from './utils/dependencies';
-import {buildServiceIndex, extractTypeReferences} from './call-hierarchy-provider';
-
-interface WorkspaceAst {
-    uri: vscode.Uri;
-    ast: nodes.ThriftDocument;
-}
-
-interface InlayHintOptions {
-    requiredness: boolean;
-    includeAliases: boolean;
-    serviceOverrides: boolean;
-}
+import {activeEditorFile, extractTypeReferences, IndexedService, parseEditorDocument, visitTypeRanges} from './indexing/editor-index';
 
 export class ThriftInlayHintsProvider implements vscode.InlayHintsProvider {
+    public readonly onDidChangeInlayHints?: vscode.Event<void>;
     private readonly workspaceIndex?: CoreDependencies['workspaceIndex'];
 
     constructor(deps?: Partial<CoreDependencies>) {
         this.workspaceIndex = deps?.workspaceIndex;
+        this.onDidChangeInlayHints = this.workspaceIndex?.onDidChange;
     }
 
-    async provideInlayHints(
+    provideInlayHints(
         document: vscode.TextDocument,
         range: vscode.Range,
         token: vscode.CancellationToken
-    ): Promise<vscode.InlayHint[]> {
+    ): vscode.InlayHint[] {
         if (token.isCancellationRequested) {
             return [];
         }
-        const options = getInlayHintOptions();
-        if (!options.requiredness && !options.includeAliases && !options.serviceOverrides) {
+        const config = vscode.workspace.getConfiguration('thrift.inlayHints');
+        const requiredness = config.get<boolean>('requiredness', false);
+        const includeAliases = config.get<boolean>('includeAliases', false);
+        const serviceOverrides = config.get<boolean>('serviceOverrides', true);
+        if (!requiredness && !includeAliases && !serviceOverrides) {
             return [];
         }
-
-        const ast = this.parse(document.getText());
-        if (ast === undefined) {
+        const ast = parseEditorDocument(document);
+        if (!ast) {
             return [];
         }
 
         const hints: vscode.InlayHint[] = [];
-        if (options.requiredness) {
-            this.collectRequirednessHints(document, ast, range, hints);
-        }
-        const docs = options.includeAliases || options.serviceOverrides
-            ? await this.getWorkspaceDocuments(document)
-            : [];
-        if (options.includeAliases) {
-            this.collectIncludeAliasHints(ast, docs, range, hints);
-        }
-        if (options.serviceOverrides && !token.isCancellationRequested) {
-            this.collectServiceOverrideHints(ast, docs, range, hints, token);
+        if (includeAliases && this.workspaceIndex) {
+            const aliases = new Map<string, string>();
+            for (const {symbol, alias} of this.workspaceIndex.includedTypes(document.uri, ast)) {
+                aliases.set(symbol.name, alias);
+            }
+            if (aliases.size) {
+                visitTypeRanges(ast, (type, location) => {
+                    if (!location || type.includes('.') || !isPositionInRange(location.end, range)) {
+                        return;
+                    }
+                    const references = extractTypeReferences(type);
+                    const alias = references.length === 1 ? aliases.get(references[0]) : undefined;
+                    if (alias !== undefined && alias !== '') {
+                        const pos = new vscode.Position(location.end.line, location.end.character);
+                        const hint = new vscode.InlayHint(pos, `from ${alias}`, vscode.InlayHintKind.Type);
+                        hint.paddingLeft = true;
+                        hints.push(hint);
+                    }
+                });
+            }
         }
 
-        return token.isCancellationRequested ? [] : hints;
-    }
-
-    private collectRequirednessHints(
-        document: vscode.TextDocument,
-        ast: nodes.ThriftDocument,
-        range: vscode.Range,
-        hints: vscode.InlayHint[]
-    ): void {
+        let services: Map<string, IndexedService> | undefined;
         for (const node of ast.body) {
-            if (!nodes.isStructNode(node)) {
+            if (token.isCancellationRequested) {
+                return [];
+            }
+            if (node.range.start.line > range.end.line || node.range.end.line < range.start.line) {
                 continue;
             }
-            for (const field of node.fields) {
-                if (field.typeRange === undefined || !isPositionInRange(field.typeRange.start, range)) {
-                    continue;
+            if (requiredness && nodes.isStructNode(node)) {
+                for (const field of node.fields) {
+                    const start = field.typeRange?.start;
+                    if (!start || !isPositionInRange(start, range)) {
+                        continue;
+                    }
+                    const beforeType = document.lineAt(start.line).text.slice(0, start.character);
+                    if (!/\b(?:required|optional)\b/.test(beforeType)) {
+                        const pos = new vscode.Position(start.line, start.character);
+                        const hint = new vscode.InlayHint(pos, 'default', vscode.InlayHintKind.Type);
+                        hint.paddingRight = true;
+                        hints.push(hint);
+                    }
                 }
-                const line = document.lineAt(field.typeRange.start.line).text;
-                const beforeType = line.slice(0, field.typeRange.start.character);
-                if (/\b(?:required|optional)\b/.test(beforeType)) {
-                    continue;
+            }
+            if (serviceOverrides && node.type === nodes.ThriftNodeType.Service && node.extends !== undefined) {
+                for (const fn of node.functions) {
+                    const end = fn.nameRange?.end;
+                    if (!end || !isPositionInRange(end, range)) {
+                        continue;
+                    }
+                    // Only a visible method of a derived service needs cross-file lookups.
+                    services ??= this.serviceIndex(document.uri, ast);
+                    const parent = findNearestAncestorWithMethod(services, node.extends, fn.name ?? '');
+                    if (parent !== undefined && parent !== '') {
+                        const pos = new vscode.Position(end.line, end.character);
+                        const hint = new vscode.InlayHint(pos, `overrides ${parent}`, vscode.InlayHintKind.Type);
+                        hint.paddingLeft = true;
+                        hints.push(hint);
+                    }
                 }
-                hints.push(new vscode.InlayHint(
-                    new vscode.Position(field.typeRange.start.line, field.typeRange.start.character),
-                    'default',
-                    vscode.InlayHintKind.Type
-                ));
             }
         }
+        return hints;
     }
 
-    private collectIncludeAliasHints(
-        ast: nodes.ThriftDocument,
-        docs: WorkspaceAst[],
-        range: vscode.Range,
-        hints: vscode.InlayHint[]
-    ): void {
-        const aliasByType = buildIncludedAliasByType(ast, docs);
-        if (aliasByType.size === 0) {
-            return;
-        }
-        visitTypeRanges(ast, (typeText, typeRange) => {
-            if (typeRange === undefined || typeText.includes('.')) {
-                return;
-            }
-            const references = extractTypeReferences(typeText);
-            if (references.length !== 1) {
-                return;
-            }
-            const alias = aliasByType.get(references[0]);
-            if (alias === undefined) {
-                return;
-            }
-            const position = new vscode.Position(typeRange.end.line, typeRange.end.character);
-            if (!range.contains(position)) {
-                return;
-            }
-            hints.push(new vscode.InlayHint(position, `from ${alias}`, vscode.InlayHintKind.Type));
-        });
-    }
-
-    private collectServiceOverrideHints(
-        ast: nodes.ThriftDocument,
-        docs: WorkspaceAst[],
-        range: vscode.Range,
-        hints: vscode.InlayHint[],
-        token: vscode.CancellationToken
-    ): void {
-        const serviceIndex = buildServiceIndex(docs);
-        for (const node of ast.body) {
-            if (token.isCancellationRequested || node.type !== nodes.ThriftNodeType.Service) {
-                continue;
-            }
-            const serviceName = node.name ?? '';
-            const entry = serviceIndex.get(serviceName);
-            if (entry === undefined) {
-                continue;
-            }
-            for (const fn of node.functions) {
-                if (token.isCancellationRequested || fn.nameRange === undefined) {
-                    return;
+    private serviceIndex(uri: vscode.Uri, ast: nodes.ThriftDocument): Map<string, IndexedService> {
+        const active = activeEditorFile(uri, ast);
+        const services = new Map<string, IndexedService>();
+        for (const file of this.workspaceIndex?.editorFiles(active) ?? [active]) {
+            for (const service of file.services) {
+                if (!services.has(service.name)) {
+                    services.set(service.name, service);
                 }
-                const parentName = findNearestAncestorWithMethod(serviceIndex, entry.extendsName, fn.name ?? '');
-                if (parentName === undefined) {
-                    continue;
-                }
-                const position = new vscode.Position(fn.nameRange.end.line, fn.nameRange.end.character);
-                if (!range.contains(position)) {
-                    continue;
-                }
-                hints.push(new vscode.InlayHint(position, `overrides ${parentName}`, vscode.InlayHintKind.Type));
             }
         }
-    }
-
-    private async getWorkspaceDocuments(document: vscode.TextDocument): Promise<WorkspaceAst[]> {
-        const currentUri = uriKey(document.uri);
-        const docs: WorkspaceAst[] = [{uri: document.uri, ast: new ThriftParser(document.getText()).parse()}];
-        if (this.workspaceIndex === undefined) {
-            return docs;
-        }
-
-        for (const uri of this.workspaceIndex.getAllFiles()) {
-            if (uriKey(uri) === currentUri) {
-                continue;
-            }
-            try {
-                docs.push({uri, ast: new ThriftParser(await this.workspaceIndex.getText(uri)).parse()});
-            } catch {
-                // Skip stale or unreadable indexed files.
-            }
-        }
-        return docs;
-    }
-
-    private parse(text: string): nodes.ThriftDocument | undefined {
-        try {
-            return new ThriftParser(text).parse();
-        } catch {
-            return undefined;
-        }
+        return services;
     }
 }
 
@@ -188,17 +124,8 @@ export function registerInlayHintsProvider(
     return provider;
 }
 
-function getInlayHintOptions(): InlayHintOptions {
-    const config = vscode.workspace.getConfiguration('thrift.inlayHints');
-    return {
-        requiredness: config.get<boolean>('requiredness', false),
-        includeAliases: config.get<boolean>('includeAliases', false),
-        serviceOverrides: config.get<boolean>('serviceOverrides', true)
-    };
-}
-
 function findNearestAncestorWithMethod(
-    serviceIndex: ReturnType<typeof buildServiceIndex>,
+    serviceIndex: Map<string, IndexedService>,
     parentName: string | undefined,
     methodName: string
 ): string | undefined {
@@ -210,96 +137,14 @@ function findNearestAncestorWithMethod(
         if (parent === undefined) {
             return undefined;
         }
-        if (parent.methods.some(method => method.methodName === methodName)) {
-            return parent.serviceName;
+        if (parent.methods.has(methodName)) {
+            return parent.name;
         }
-        current = parent.extendsName;
+        current = parent.parent;
     }
     return undefined;
 }
 
-function inferIncludeAlias(includePath: string): string {
-    const lastSegment = includePath.split(/[\\/]/).pop() ?? includePath;
-    return lastSegment.replace(/\.thrift$/i, '');
-}
-
-function buildIncludedAliasByType(ast: nodes.ThriftDocument, docs: WorkspaceAst[]): Map<string, string> {
-    const aliasByType = new Map<string, string>();
-    const includes = ast.body.filter((node): node is nodes.Include =>
-        node.type === nodes.ThriftNodeType.Include && node.includeKind !== 'cpp_include'
-    );
-    for (const includeNode of includes) {
-        const includedDoc = docs.find(doc => uriPathMatchesInclude(doc.uri, includeNode.path));
-        if (includedDoc === undefined) {
-            continue;
-        }
-        const alias = inferIncludeAlias(includeNode.path);
-        for (const node of includedDoc.ast.body) {
-            if (node.name !== undefined && node.name.length > 0 && isAliasableType(node)) {
-                aliasByType.set(node.name, alias);
-            }
-        }
-    }
-    return aliasByType;
-}
-
-function visitTypeRanges(
-    ast: nodes.ThriftDocument,
-    visitor: (typeText: string, range: nodes.ThriftNode['nameRange']) => void
-): void {
-    for (const node of ast.body) {
-        switch (node.type) {
-            case nodes.ThriftNodeType.Const:
-                visitor(node.valueType, node.valueTypeRange);
-                break;
-            case nodes.ThriftNodeType.Typedef:
-                visitor(node.aliasType, node.aliasTypeRange);
-                break;
-            case nodes.ThriftNodeType.Struct:
-            case nodes.ThriftNodeType.Union:
-            case nodes.ThriftNodeType.Exception:
-                for (const field of node.fields) {
-                    visitor(field.fieldType, field.typeRange);
-                }
-                break;
-            case nodes.ThriftNodeType.Service:
-            case nodes.ThriftNodeType.Interaction:
-                for (const fn of node.functions) {
-                    visitor(fn.returnType, fn.returnTypeRange);
-                    for (const arg of fn.arguments) {
-                        visitor(arg.fieldType, arg.typeRange);
-                    }
-                    for (const field of fn.throws) {
-                        visitor(field.fieldType, field.typeRange);
-                    }
-                }
-                break;
-            default:
-                break;
-        }
-    }
-}
-
-function isAliasableType(node: nodes.ThriftNode): boolean {
-    return node.type === nodes.ThriftNodeType.Struct ||
-        node.type === nodes.ThriftNodeType.Union ||
-        node.type === nodes.ThriftNodeType.Exception ||
-        node.type === nodes.ThriftNodeType.Enum ||
-        node.type === nodes.ThriftNodeType.Typedef ||
-        node.type === nodes.ThriftNodeType.Service ||
-        node.type === nodes.ThriftNodeType.Interaction;
-}
-
-function uriPathMatchesInclude(uri: vscode.Uri, includePath: string): boolean {
-    const fsPath = uri.fsPath.replace(/\\/g, '/');
-    const normalizedInclude = includePath.replace(/\\/g, '/');
-    return fsPath.endsWith(`/${normalizedInclude}`) || fsPath.endsWith(`/${normalizedInclude.split('/').pop() ?? normalizedInclude}`);
-}
-
 function isPositionInRange(position: {line: number; character: number}, range: vscode.Range): boolean {
     return range.contains(new vscode.Position(position.line, position.character));
-}
-
-function uriKey(uri: vscode.Uri): string {
-    return uri.toString();
 }

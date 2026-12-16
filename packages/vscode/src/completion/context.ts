@@ -1,127 +1,38 @@
 import * as vscode from 'vscode';
 import {nodes} from '@tanzz/thrift-core';
 
-/**
- * 查找指定行所在的区块节点。
- * @param doc Thrift AST 文档
- * @param line 行号
- * @returns 覆盖该行的节点，未找到返回 undefined
- */
+/** 查找指定行所在的顶层节点。 */
 export function findBlockNode(doc: nodes.ThriftDocument, line: number): nodes.ThriftNode | undefined {
-    // Find the deepest node that covers the line
-    for (const node of doc.body) {
-        if (node.range.contains(new vscode.Position(line, 0))) {
-            return node;
-        }
-    }
-    return undefined;
+    const position = new vscode.Position(line, 0);
+    return doc.body.find(node => node.range.contains(position));
 }
 
-/**
- * 收集文档中的类型定义与常量/枚举成员值。
- * @param doc Thrift AST 文档
- * @returns {types: string[], values: string[]} 类型列表与值列表
- */
-export function collectTypesAndValues(doc: nodes.ThriftDocument) {
-    const types: string[] = [];
-    const values: string[] = [];
-
-    for (const node of doc.body) {
-        if (node.name !== undefined) {
-            if (
-                nodes.isStructNode(node) ||
-                nodes.isEnumNode(node) ||
-                nodes.isInteractionNode(node) ||
-                node.type === nodes.ThriftNodeType.Typedef
-            ) {
-                types.push(node.name);
-            }
-            if (
-                node.type === nodes.ThriftNodeType.Const ||
-                node.type === nodes.ThriftNodeType.EnumMember
-            ) {
-                values.push(node.name);
-            }
-        }
-        // For enums, members are children
-        if (nodes.isEnumNode(node)) {
-            node.members.forEach((m) => {
-                if (m.name !== undefined) {
-                    values.push(m.name);
-                }
-            });
-        }
-    }
-    return {types, values};
+/** 字段或方法参数的类型位置，包括已输入部分类型名的情况。 */
+export function looksLikeTypeContext(beforeCursor: string): boolean {
+    return /(?:^|[({,;])\s*\d+\s*:\s*(?:(?:required|optional)\s+)?[\w.]*$/.test(beforeCursor)
+        || /[(,]\s*$/.test(beforeCursor);
 }
 
-/**
- * 判断是否处于期望输入类型的上下文中。
- * @param line 当前行文本
- * @param char 光标字符位置
- * @returns 是否像是类型上下文
- */
-export function looksLikeTypeContext(line: string, char: number): boolean {
-    const before = line.substring(0, char);
-    // After "1: " or "1: required "
-    if (/(?:^|\s)\d+:\s*(?:(required|optional)\s+)?$/.test(before)) {
-        return true;
-    }
-    // Function args: (type name
-    if (/\(\s*$/.test(before) || /,\s*$/.test(before)) {
-        return true; // loose heuristic
-    }
-    return false;
+/** 字段名由用户决定。区分已完成的类型和仍然期待类型的 required / optional。 */
+export function isFieldNameContext(beforeCursor: string): boolean {
+    return /^\s*\d+\s*:\s*(?:(?:required|optional)\s+)?(?!(?:required|optional)\b)[\w.]+(?:<[^<>]*>)?\s+\w*$/.test(beforeCursor);
 }
 
-/**
- * 判断是否处于各类方法上下文中（如 service 内部）。
- * @param line 当前行文本
- * @param character 光标字符位置
- * @returns 是否处于方法上下文
- */
-export function isInMethodContext(line: string, character: number): boolean {
-    const beforeCursor = line.substring(0, character);
-    if (/^\s*\w+\s+\w*$/.test(beforeCursor) || /^\s*\w*$/.test(beforeCursor)) {
-        return true;
-    }
-    return false;
+/** 方法参数与注解都用括号，带字段编号的参数不应触发注解补全。 */
+export function isInAnnotationContext(beforeCursor: string): boolean {
+    const openIndex = beforeCursor.lastIndexOf('(');
+    return openIndex > beforeCursor.lastIndexOf(')') && !/^\s*\d+\s*:/.test(beforeCursor.slice(openIndex + 1));
 }
 
-/**
- * 判断是否处于枚举值赋值上下文（如 "Status s = "）。
- * @param line 当前行文本
- * @param character 光标字符位置
- * @param doc AST 文档（用于查找枚举类型定义）
- * @returns 是否处于赋值上下文
- */
-export function isInEnumAssignmentContext(
-    line: string,
-    character: number,
-    doc: nodes.ThriftDocument
-): boolean {
-    const beforeCursor = line.substring(0, character);
+export function isInMethodContext(beforeCursor: string): boolean {
+    return /^\s*\w+\s+\w*$/.test(beforeCursor) || /^\s*\w*$/.test(beforeCursor);
+}
 
-    // Check if we're in a pattern like "Type fieldName = " or "1: required Type fieldName = "
-    // Match patterns like:
-    // "Status status = "
-    // "1: required Status status = "
-    // "1: optional Status status = "
-    const assignmentMatch = beforeCursor.match(
-        /^\s*(?:\d+\s*:\s*(?:required|optional)\s+)?(\w+)\s+(\w+)\s*=\s*$/
-    );
-    if (!assignmentMatch) {
-        return false;
+/** 匹配枚举字段的默认值或常量赋值，只在需要时查找对应的枚举。 */
+export function findAssignedEnum(beforeCursor: string, doc: nodes.ThriftDocument): nodes.Enum | undefined {
+    const match = /^\s*(?:\d+\s*:\s*(?:(?:required|optional)\s+)?|const\s+)?(\w+)\s+\w+\s*=\s*(?:\1\.)?\w*$/.exec(beforeCursor);
+    if (!match) {
+        return undefined;
     }
-
-    const [, typeName] = assignmentMatch;
-
-    // Check if the type is an enum in the document
-    for (const node of doc.body) {
-        if (nodes.isEnumNode(node) && node.name === typeName) {
-            return true;
-        }
-    }
-
-    return false;
+    return doc.body.find((node): node is nodes.Enum => nodes.isEnumNode(node) && node.name === match[1]);
 }

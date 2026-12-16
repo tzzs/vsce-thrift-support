@@ -38,6 +38,12 @@ CI 性能断言阈值（超过则 CI 失败）：
 - medium: parser <100ms, formatter <100ms
 - large: parser <500ms, formatter <500ms
 
+## 编辑器响应基准
+
+执行 `npm run build` 后运行 `node tests/perf/editor-response.js`。脚本生成 101 个文件，当前文件含 120 个结构体和 2 个服务，其余文件含 3,000 个请求结构体。基准分别记录首次调用和后续 11 次调用的中位数，并检查引用数量、重写关系、补全内容和符号结果。
+
+“编辑后”场景每次修改文本并递增文档版本。“未编辑”场景复用同一份文档。工作区索引刷新单独计时。比较分支时，在两个版本上运行同一份脚本，并交替执行多轮以降低系统负载波动的影响。脚本使用内存文件和 VS Code 测试替身，计时覆盖扩展提供器，不含编辑器调度、跨进程传输或界面渲染。
+
 ## 真实语料端到端基准
 
 合成基准（`tests/perf/definition-benchmark.js`）的跳转已是亚毫秒级，无法反映真实工作区的 I/O、索引构建和保存后失效成本。`tests/perf/real-workspace-benchmark.js` 直接驱动生产代码路径，在 Apache Thrift 官方仓库上测量（本机 206 个 `.thrift`、17,467 行、30 个含 `include` 的文件）：

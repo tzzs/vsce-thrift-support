@@ -61,6 +61,92 @@ describe('HoverProvider extended', () => {
         return {isCancellationRequested: cancelled};
     }
 
+    it('reads the local declaration and docs by line without a second full document read', async () => {
+        const doc = createMockDocument(`/// Public profile
+struct Profile {
+    1: required uuid id
+}
+struct Record {
+    1: Profile owner
+}`, 'hover-local.thrift');
+        doc.version = 1;
+        const getText = doc.getText;
+        let reads = 0;
+        doc.getText = () => {
+            reads++;
+            return getText();
+        };
+        const provider = new ThriftHoverProvider();
+        const hover = await provider.provideHover(doc, new Position(5, 9), createCancellationToken());
+        const content = hoverText(hover);
+        assert.ok(content.includes('struct Profile {\n    1: required uuid id\n}'));
+        assert.ok(content.includes('Public profile'));
+        assert.ok(!content.includes('struct Record'));
+        assert.ok(reads <= 1, 'only the definition lookup may request the entire document');
+    });
+
+    it('previews multiline RPC signatures without the service indentation or next method', async () => {
+        const doc = createMockDocument(`service Users {
+    /// Lookup by id
+    string lookup(
+        1: uuid id
+    )
+    void ping()
+}`, 'hover-rpc.thrift');
+        const hover = await new ThriftHoverProvider().provideHover(doc, new Position(2, 13), createCancellationToken());
+        const content = hoverText(hover);
+        assert.ok(content.includes('string lookup(\n    1: uuid id\n)'), content);
+        assert.ok(content.includes('Lookup by id'));
+        assert.ok(!content.includes('ping'));
+    });
+
+    it('limits long declaration previews and marks omitted lines', async () => {
+        const doc = createMockDocument(`struct Large {
+${Array.from({length: 1000}, (_, i) => `    ${i + 1}: string field${i + 1}`).join('\n')}
+}`, 'hover-long.thrift');
+        const lineAt = doc.lineAt;
+        const touched = new Set();
+        doc.lineAt = line => {
+            touched.add(line);
+            return lineAt(line);
+        };
+        const hover = await new ThriftHoverProvider().provideHover(doc, new Position(0, 8), createCancellationToken());
+        const content = hoverText(hover);
+        assert.ok(content.includes('field5'));
+        assert.ok(!content.includes('field6'));
+        assert.ok(content.includes('// …\n}'));
+        assert.ok(touched.size <= 7, 'large bodies need only the preview and closing lines');
+    });
+
+    it('drops a pending result after the document changes or the request is cancelled', async () => {
+        const doc = createMockDocument('struct Profile {}', 'hover-pending.thrift');
+        doc.version = 1;
+        const token = createCancellationToken();
+        const provider = new ThriftHoverProvider(undefined, {
+            provideDefinition: async () => new vscode.Location(doc.uri, new Range(0, 0, 0, 17))
+        });
+        const pending = provider.provideHover(doc, new Position(0, 9), token);
+        doc.version++;
+        assert.strictEqual(await pending, undefined);
+        const cancelled = provider.provideHover(doc, new Position(0, 9), token);
+        token.isCancellationRequested = true;
+        assert.strictEqual(await cancelled, undefined);
+    });
+
+    it('does not reuse include permissions after reopening the same URI at version one', async () => {
+        const target = createMockDocument('struct User {}', 'hover-target.thrift');
+        const provider = new ThriftHoverProvider(undefined, {
+            provideDefinition: async () => new vscode.Location(target.uri, new Range(0, 0, 0, 14))
+        });
+        const hover = async header => {
+            const doc = createMockDocument(header + '\nstruct Record { 1: User user }', 'hover-source.thrift');
+            doc.version = 1;
+            return provider.provideHover(doc, new Position(1, 20), createCancellationToken());
+        };
+        assert.ok(await hover('include "hover-target.thrift"'));
+        assert.strictEqual(await hover('// include removed'), undefined);
+    });
+
     it('should return undefined for empty document', async () => {
         const provider = new ThriftHoverProvider();
         const doc = createMockDocument('');

@@ -59,20 +59,40 @@ export function createMemberCache(): MemberCache {
     );
 }
 
-/**
- * 根据 AST 构建成员级缓存（按块分组）。
- * @param ast 当前 AST
- * @param lines 文档行内容
- * @param issues 当前诊断问题
- * @returns 成员缓存（按块分组）
- */
-export function buildMemberCache(ast: nodes.ThriftDocument, lines: string[], issues: ThriftIssue[]) {
-    const cache = createMemberCacheByBlock();
-    for (const node of ast.body) {
-        const blockKey = makeLineRangeKey(createLineRange(node.range.start.line, node.range.end.line));
-        cache.set(blockKey, buildMemberCacheForNode(node, lines, issues));
+type RangedNode = {range: {start: {line: number}; end: {line: number}}};
+
+// Siblings appear in source order. Locate the first possible intersection
+// once per issue, then distribute to every overlapping sibling in rule order.
+function groupIssues(siblings: RangedNode[], issues: ThriftIssue[]): ThriftIssue[][] {
+    const groups: ThriftIssue[][] = siblings.map(() => []);
+    if (issues.length === 0 || siblings.length === 0) {
+        return groups;
     }
-    return cache;
+    const ordered = siblings.every(({range}, i) => i === 0 ||
+        (siblings[i - 1].range.end.line <= range.end.line && siblings[i - 1].range.start.line <= range.start.line));
+    if (!ordered) {
+        // Parser recovery can produce overlapping, out-of-order ranges.
+        return siblings.map(({range}) => {
+            const lines = createLineRange(range.start.line, range.end.line);
+            return issues.filter(issue => rangeIntersectsLineRange(issue.range, lines));
+        });
+    }
+    for (const issue of issues) {
+        let low = 0;
+        let high = siblings.length;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (siblings[mid].range.end.line < issue.range.start.line) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        for (let i = low; i < siblings.length && siblings[i].range.start.line <= issue.range.end.line; i++) {
+            groups[i].push(issue);
+        }
+    }
+    return groups;
 }
 
 /**
@@ -88,7 +108,7 @@ export function buildMemberCacheForNode(
     issues: ThriftIssue[]
 ) {
     const cache = createMemberCache();
-    let members: Array<{range: {start: {line: number; character: number}; end: {line: number; character: number}}}> = [];
+    let members: RangedNode[] = [];
     if (node.type === nodes.ThriftNodeType.Struct || node.type === nodes.ThriftNodeType.Union || node.type === nodes.ThriftNodeType.Exception) {
         members = (node ).fields;
     } else if (node.type === nodes.ThriftNodeType.Enum) {
@@ -97,37 +117,39 @@ export function buildMemberCacheForNode(
         members = (node ).functions;
     }
 
-    for (const member of members) {
+    const groups = groupIssues(members, issues);
+    for (const [i, member] of members.entries()) {
         const startLine = member.range.start.line;
         const endLine = member.range.end.line;
-        const memberText = lines.slice(startLine, endLine + 1).join('\n');
-        const memberIssues = issues.filter(issue => rangeIntersectsLineRange(issue.range, createLineRange(startLine, endLine)));
-        const key = makeLineRangeKey(createLineRange(startLine, endLine));
-        cache.set(key, {
-            range: createLineRange(startLine, endLine),
+        const memberText = startLine === endLine ? lines[startLine] ?? '' : lines.slice(startLine, endLine + 1).join('\n');
+        const range = createLineRange(startLine, endLine);
+        cache.set(makeLineRangeKey(range), {
+            range,
             hash: hashText(memberText),
-            issues: memberIssues
+            issues: groups[i]
         });
     }
     return cache;
 }
 
 /**
- * 构建块级缓存（每个顶级节点一条缓存）。
+ * 一次遍历构建块级和成员级缓存。
  * @param ast 当前 AST
  * @param lines 文档行内容
  * @param issues 当前诊断问题
- * @returns 块级缓存
+ * @returns 块级和成员级缓存
  */
-export function buildBlockCache(ast: nodes.ThriftDocument, lines: string[], issues: ThriftIssue[]) {
-    const cache = createBlockCache();
-    for (const node of ast.body) {
+export function buildAnalysisCaches(ast: nodes.ThriftDocument, lines: string[], issues: ThriftIssue[]) {
+    const blocks = createBlockCache();
+    const members = createMemberCacheByBlock();
+    const groups = groupIssues(ast.body, issues);
+    for (const [i, node] of ast.body.entries()) {
         const startLine = node.range.start.line;
         const endLine = node.range.end.line;
         const key = makeLineRangeKey(createLineRange(startLine, endLine));
         const blockText = lines.slice(startLine, endLine + 1).join('\n');
-        const blockIssues = issues.filter(issue => rangeIntersectsLineRange(issue.range, createLineRange(startLine, endLine)));
-        cache.set(key, {hash: hashText(blockText), issues: blockIssues});
+        blocks.set(key, {hash: hashText(blockText), issues: groups[i]});
+        members.set(key, buildMemberCacheForNode(node, lines, groups[i]));
     }
-    return cache;
+    return {blocks, members};
 }

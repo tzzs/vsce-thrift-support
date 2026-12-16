@@ -54,19 +54,12 @@ export function registerProviders(context: vscode.ExtensionContext, deps: CoreDe
         vscode.languages.registerDefinitionProvider('thrift', definitionProvider)
     );
 
-    // Add file watcher for definition cache
-    const fileWatcher = deps.fileWatcher;
-    const definitionFileWatcher = fileWatcher.createWatcher(config.filePatterns.thrift, () => {
-        definitionProvider.clearCache();
-    });
-    context.subscriptions.push(definitionFileWatcher);
-
     // Register hover provider
-    const hoverProvider = new ThriftHoverProvider(deps);
+    const hoverProvider = new ThriftHoverProvider(deps, definitionProvider);
     context.subscriptions.push(vscode.languages.registerHoverProvider('thrift', hoverProvider));
 
-    // Add file watcher for hover cache
-    const hoverFileWatcher = fileWatcher.createWatcher(config.filePatterns.thrift, () => {
+    // Hover and F12 share a definition cache. Invalidate both together.
+    const hoverFileWatcher = deps.fileWatcher.createWatcher(config.filePatterns.thrift, () => {
         hoverProvider.clearCache();
     });
     context.subscriptions.push(hoverFileWatcher);

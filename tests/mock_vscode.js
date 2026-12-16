@@ -313,6 +313,14 @@ function createWorkspaceInstance() {
 }
 
 const commonDefaults = {
+    EventEmitter: class {
+        constructor() {
+            const emitter = makeEventEmitter();
+            this.event = emitter.subscribe;
+            this.fire = emitter.fire;
+            this.dispose = emitter.reset;
+        }
+    },
     WorkspaceEdit,
     Selection,
     CodeActionKind,
