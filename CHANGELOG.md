@@ -1,5 +1,12 @@
 # Changelog | 更新日志
 
+## [3.3.6](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.5...thrift-support-v3.3.6) (2026-12-16)
+
+
+### Performance Improvements
+
+* **editor:** index CodeLens and inlay hints and streamline Thrift navigation ([#102](https://github.com/tzzs/vsce-thrift-support/issues/102)) ([a600ab8](https://github.com/tzzs/vsce-thrift-support/commit/a600ab88657a421a868ef96f9f7ac2f40fef4818))
+
 ## [3.3.5](https://github.com/tzzs/vsce-thrift-support/compare/thrift-support-v3.3.4...thrift-support-v3.3.5) (2026-12-03)
 
 
