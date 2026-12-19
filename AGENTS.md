@@ -13,7 +13,7 @@ pnpm monorepo for a VS Code extension and a companion CLI for Apache Thrift IDL.
 | Diagnostics rule IDs and severities | [docs/diagnostics-rules.md](docs/diagnostics-rules.md) |
 | Annotation semantics | [docs/annotation-policy.md](docs/annotation-policy.md) |
 
-Scripts are defined in `package.json`. `npm run harness:check`, `npm run check:boundaries`, `npm run lint`, and `npm test` are the gates for the rules below.
+Use the validation matrix in [docs/PROJECT_MAP.md](docs/PROJECT_MAP.md) to choose checks for your change.
 
 ## Judgement
 
